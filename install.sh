@@ -432,7 +432,7 @@ $_SESSION['csrf'] ??= bin2hex(random_bytes(24));
 $a = (string)($_GET['a'] ?? '');
 
 if ($a === '') {
-    $v = APP_VERSION;
+    $v = filemtime(__DIR__ . '/app.js') . '-' . filemtime(__DIR__ . '/app.css');
     echo "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
          "<meta name=\"csrf\" content=\"{$_SESSION['csrf']}\"><title>Haushaltsbuch</title><link rel=\"stylesheet\" href=\"app.css?v=$v\"></head>",
          "<body><div id=\"root\"></div><dialog id=\"dlg\"></dialog><script src=\"app.js?v=$v\"></script></body></html>";
@@ -717,7 +717,10 @@ const guard=f=>async(...x)=>{try{await f(...x)}catch(e){alert(e.message)}};
 function login(){dlg.close?.();$('#root').innerHTML=`<form class="login card" id="login"><h1>Haushaltsbuch</h1><p class="mut">Bitte anmelden</p><label>Name<input name="name" required autocomplete="username"></label><label>Passwort<input name="pass" type="password" required autocomplete="current-password"></label><p class="err" id="lerr"></p><button class="btn p">Anmelden</button></form>`;
   $('#login').onsubmit=async e=>{e.preventDefault();try{await api('login',Object.fromEntries(new FormData(e.target)));location.reload()}catch(x){$('#lerr').textContent=x.message}}}
 
-async function load(){D=await api('data',undefined,month?{month}:{});month=D.month;if(view==='scan')receipts=await api('receipts');render()}
+async function load(shown){const d=await api('data',undefined,month?{month}:{});const rec=view==='scan'?await api('receipts'):receipts;
+  const state=JSON.stringify([d,rec]);D=d;month=D.month;receipts=rec;
+  if(shown===undefined||state!==shown)render()}
+function show(v){const shown=JSON.stringify([D,receipts]);view=v;if(v!=='list')filter={};render();scrollTo(0,0);return load(shown)}
 const cat=id=>D.categories.find(c=>c.id==id)||D.categories[0];
 const mainCat=id=>{const c=cat(id);return c.parent?cat(c.parent):c};
 const user=id=>D.users.find(u=>u.id==id)||{name:'?',avatar:''};
@@ -792,9 +795,11 @@ async function ki(){clearTimeout(kiTimer);const box=$('#ki');if(!box)return;
 document.addEventListener('submit',guard(async ev=>{if(ev.target.id!=='kiform')return;ev.preventDefault();
   const model=ev.target.model.value.trim();if(!model)return;await api('ki_pull',{model});ev.target.reset();await ki()}));
 
+const ICON={start:'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',list:'M8 6h12M8 12h12M8 18h12M3.5 6h.01M3.5 12h.01M3.5 18h.01',scan:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',year:'M5 20v-8M12 20V4M19 20v-11'};
+const svg=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const V={start:['Übersicht','Start',start],list:['Ausgaben','Ausgaben',list],scan:['Kassenzettel','Bons',scans],year:['Jahr','Jahr',year],more:['Einstellungen','Mehr',more]};
 function render(){const m=innerWidth<=760;
-  $('#root').innerHTML=`<div class="app"><nav><b>Haushaltsbuch</b>${Object.keys(V).map((k,i)=>(i===2?'<button class="plus" data-add aria-label="Neue Ausgabe">+</button>':'')+`<button data-v="${k}" class="${k===view?'on':''} ${k==='more'&&m?'deskonly':''}">${V[k][m?1:0]}${k==='scan'&&D.open?' ('+D.open+')':''}</button>`).join('')}</nav>
+  $('#root').innerHTML=`<div class="app"><nav><b>Haushaltsbuch</b>${Object.keys(V).map((k,i)=>(i===2?'<button class="plus" data-add aria-label="Neue Ausgabe"><i>'+svg('M12 5v14M5 12h14')+'</i></button>':'')+`<button data-v="${k}" class="${k===view?'on':''} ${k==='more'&&m?'deskonly':''}">${ICON[k]?svg(ICON[k]):''}<span>${V[k][m?1:0]}${k==='scan'&&D.open?' ('+D.open+')':''}</span></button>`).join('')}</nav>
   <main><header><div class="bar"><button class="btn" data-step="-1" aria-label="Vormonat">‹</button><h1>${view==='start'?monthName(month):view==='year'?'Jahr '+month.slice(0,4):view==='list'?'Ausgaben':V[view][0]}</h1><button class="btn" data-step="1" aria-label="Folgemonat">›</button></div>
   <div class="bar">${m?'<button class="btn" data-v="more">⚙ Mehr</button>':''}<button class="btn desk" data-v="scan">Bon hochladen</button><button class="btn p desk" data-add>+ Ausgabe</button></div></header><div class="stack">${V[view][2]()}</div></main></div>`;
   if(view==='list')guard(search)();if(view==='more'&&D.me.admin)ki().catch(e=>alert(e.message));poll()}
@@ -848,7 +853,7 @@ const upload=guard(async files=>{if(!files.length)return;const fd=new FormData()
 
 document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
   if('close' in d)dlg.close();
-  else if(d.v){view=d.v;if(view!=='list')filter={};await load()}
+  else if(d.v)await show(d.v);
   else if('add' in d)editor({});
   else if(d.step){const x=new Date(month+'-15');x.setMonth(x.getMonth()+ +d.step);month=x.toISOString().slice(0,7);if(view==='list'){filter.from=month+'-01';filter.to=month+'-'+new Date(+month.slice(0,4),+month.slice(5),0).getDate()}await load()}
   else if(d.month){month=d.month;view='start';await load()}
@@ -935,8 +940,15 @@ input[type=color]{padding:2px}
 .login{max-width:360px;margin:12vh auto;padding:0 16px}
 @media(max-width:760px){
  nav{position:fixed;left:0;right:0;bottom:0;width:auto;height:calc(72px + env(safe-area-inset-bottom));flex-direction:row;justify-content:space-around;align-items:center;padding:0 4px env(safe-area-inset-bottom);background:var(--card);color:var(--ink);border-top:1px solid var(--line);z-index:2}
- nav b,nav .deskonly{display:none}nav button{padding:8px;font-size:13px}nav button.on{background:none;color:var(--acc)}
- nav .plus{display:block;width:58px;height:58px;border-radius:50%;background:var(--acc);color:var(--on);font-size:30px;text-align:center;padding:0;margin-top:-30px}
+ nav{gap:0;align-items:stretch;justify-content:stretch}
+ nav b,nav .deskonly{display:none}
+ nav button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;font-size:12px;text-align:center;border-radius:0;color:var(--mut)}
+ nav button svg{width:24px;height:24px}
+ nav button.on{background:none;color:var(--acc)}
+ nav button:active{opacity:.5}
+ nav .plus{display:flex}
+ nav .plus i{display:flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:18px;background:var(--acc);color:var(--on)}
+ nav .plus svg{width:28px;height:28px;stroke-width:2.6}
  main{padding:20px 14px 110px}h1{font-size:20px}
  .desk{display:none!important}
  .hero{display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--hero);color:#fff;border-radius:22px;padding:20px}
@@ -965,9 +977,11 @@ input[type=color]{padding:2px}
 .filter summary::after{content:"▾";margin-left:8px}.filter[open] summary::after{content:"▴"}
 @media(min-width:761px){.filter summary{display:none}}
 @media(max-width:760px){
- nav button{min-height:48px;min-width:48px}
  .row.bon{flex-direction:column;align-items:stretch;gap:8px}
 }
+button,.btn,label,summary{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+nav svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media(min-width:761px){nav svg{display:none}}
 @media print{nav,.btn,header .bar{display:none!important}body{background:#fff}.card{break-inside:avoid}}
 __HB_ENDE__
 cat > /usr/local/bin/haushaltsbuch <<'__HB_ENDE__'
@@ -1090,6 +1104,7 @@ listen.owner = www-data
 listen.group = www-data
 pm = ondemand
 pm.max_children = 8
+pm.process_idle_timeout = 10m
 catch_workers_output = yes
 env[PATH] = /usr/local/bin:/usr/bin:/bin
 php_admin_value[upload_max_filesize] = 20M

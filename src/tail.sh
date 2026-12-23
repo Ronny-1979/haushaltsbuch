@@ -33,6 +33,7 @@ listen.owner = www-data
 listen.group = www-data
 pm = ondemand
 pm.max_children = 8
+pm.process_idle_timeout = 10m
 catch_workers_output = yes
 env[PATH] = /usr/local/bin:/usr/bin:/bin
 php_admin_value[upload_max_filesize] = 20M

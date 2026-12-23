@@ -14,7 +14,7 @@ $_SESSION['csrf'] ??= bin2hex(random_bytes(24));
 $a = (string)($_GET['a'] ?? '');
 
 if ($a === '') {
-    $v = APP_VERSION;
+    $v = filemtime(__DIR__ . '/app.js') . '-' . filemtime(__DIR__ . '/app.css');
     echo "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
          "<meta name=\"csrf\" content=\"{$_SESSION['csrf']}\"><title>Haushaltsbuch</title><link rel=\"stylesheet\" href=\"app.css?v=$v\"></head>",
          "<body><div id=\"root\"></div><dialog id=\"dlg\"></dialog><script src=\"app.js?v=$v\"></script></body></html>";

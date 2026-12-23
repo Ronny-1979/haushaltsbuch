@@ -21,7 +21,10 @@ const guard=f=>async(...x)=>{try{await f(...x)}catch(e){alert(e.message)}};
 function login(){dlg.close?.();$('#root').innerHTML=`<form class="login card" id="login"><h1>Haushaltsbuch</h1><p class="mut">Bitte anmelden</p><label>Name<input name="name" required autocomplete="username"></label><label>Passwort<input name="pass" type="password" required autocomplete="current-password"></label><p class="err" id="lerr"></p><button class="btn p">Anmelden</button></form>`;
   $('#login').onsubmit=async e=>{e.preventDefault();try{await api('login',Object.fromEntries(new FormData(e.target)));location.reload()}catch(x){$('#lerr').textContent=x.message}}}
 
-async function load(){D=await api('data',undefined,month?{month}:{});month=D.month;if(view==='scan')receipts=await api('receipts');render()}
+async function load(shown){const d=await api('data',undefined,month?{month}:{});const rec=view==='scan'?await api('receipts'):receipts;
+  const state=JSON.stringify([d,rec]);D=d;month=D.month;receipts=rec;
+  if(shown===undefined||state!==shown)render()}
+function show(v){const shown=JSON.stringify([D,receipts]);view=v;if(v!=='list')filter={};render();scrollTo(0,0);return load(shown)}
 const cat=id=>D.categories.find(c=>c.id==id)||D.categories[0];
 const mainCat=id=>{const c=cat(id);return c.parent?cat(c.parent):c};
 const user=id=>D.users.find(u=>u.id==id)||{name:'?',avatar:''};
@@ -96,9 +99,11 @@ async function ki(){clearTimeout(kiTimer);const box=$('#ki');if(!box)return;
 document.addEventListener('submit',guard(async ev=>{if(ev.target.id!=='kiform')return;ev.preventDefault();
   const model=ev.target.model.value.trim();if(!model)return;await api('ki_pull',{model});ev.target.reset();await ki()}));
 
+const ICON={start:'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',list:'M8 6h12M8 12h12M8 18h12M3.5 6h.01M3.5 12h.01M3.5 18h.01',scan:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',year:'M5 20v-8M12 20V4M19 20v-11'};
+const svg=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const V={start:['Übersicht','Start',start],list:['Ausgaben','Ausgaben',list],scan:['Kassenzettel','Bons',scans],year:['Jahr','Jahr',year],more:['Einstellungen','Mehr',more]};
 function render(){const m=innerWidth<=760;
-  $('#root').innerHTML=`<div class="app"><nav><b>Haushaltsbuch</b>${Object.keys(V).map((k,i)=>(i===2?'<button class="plus" data-add aria-label="Neue Ausgabe">+</button>':'')+`<button data-v="${k}" class="${k===view?'on':''} ${k==='more'&&m?'deskonly':''}">${V[k][m?1:0]}${k==='scan'&&D.open?' ('+D.open+')':''}</button>`).join('')}</nav>
+  $('#root').innerHTML=`<div class="app"><nav><b>Haushaltsbuch</b>${Object.keys(V).map((k,i)=>(i===2?'<button class="plus" data-add aria-label="Neue Ausgabe"><i>'+svg('M12 5v14M5 12h14')+'</i></button>':'')+`<button data-v="${k}" class="${k===view?'on':''} ${k==='more'&&m?'deskonly':''}">${ICON[k]?svg(ICON[k]):''}<span>${V[k][m?1:0]}${k==='scan'&&D.open?' ('+D.open+')':''}</span></button>`).join('')}</nav>
   <main><header><div class="bar"><button class="btn" data-step="-1" aria-label="Vormonat">‹</button><h1>${view==='start'?monthName(month):view==='year'?'Jahr '+month.slice(0,4):view==='list'?'Ausgaben':V[view][0]}</h1><button class="btn" data-step="1" aria-label="Folgemonat">›</button></div>
   <div class="bar">${m?'<button class="btn" data-v="more">⚙ Mehr</button>':''}<button class="btn desk" data-v="scan">Bon hochladen</button><button class="btn p desk" data-add>+ Ausgabe</button></div></header><div class="stack">${V[view][2]()}</div></main></div>`;
   if(view==='list')guard(search)();if(view==='more'&&D.me.admin)ki().catch(e=>alert(e.message));poll()}
@@ -152,7 +157,7 @@ const upload=guard(async files=>{if(!files.length)return;const fd=new FormData()
 
 document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
   if('close' in d)dlg.close();
-  else if(d.v){view=d.v;if(view!=='list')filter={};await load()}
+  else if(d.v)await show(d.v);
   else if('add' in d)editor({});
   else if(d.step){const x=new Date(month+'-15');x.setMonth(x.getMonth()+ +d.step);month=x.toISOString().slice(0,7);if(view==='list'){filter.from=month+'-01';filter.to=month+'-'+new Date(+month.slice(0,4),+month.slice(5),0).getDate()}await load()}
   else if(d.month){month=d.month;view='start';await load()}

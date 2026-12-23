@@ -53,8 +53,15 @@ input[type=color]{padding:2px}
 .login{max-width:360px;margin:12vh auto;padding:0 16px}
 @media(max-width:760px){
  nav{position:fixed;left:0;right:0;bottom:0;width:auto;height:calc(72px + env(safe-area-inset-bottom));flex-direction:row;justify-content:space-around;align-items:center;padding:0 4px env(safe-area-inset-bottom);background:var(--card);color:var(--ink);border-top:1px solid var(--line);z-index:2}
- nav b,nav .deskonly{display:none}nav button{padding:8px;font-size:13px}nav button.on{background:none;color:var(--acc)}
- nav .plus{display:block;width:58px;height:58px;border-radius:50%;background:var(--acc);color:var(--on);font-size:30px;text-align:center;padding:0;margin-top:-30px}
+ nav{gap:0;align-items:stretch;justify-content:stretch}
+ nav b,nav .deskonly{display:none}
+ nav button{flex:1 1 0;min-width:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:0;font-size:12px;text-align:center;border-radius:0;color:var(--mut)}
+ nav button svg{width:24px;height:24px}
+ nav button.on{background:none;color:var(--acc)}
+ nav button:active{opacity:.5}
+ nav .plus{display:flex}
+ nav .plus i{display:flex;align-items:center;justify-content:center;width:52px;height:52px;border-radius:18px;background:var(--acc);color:var(--on)}
+ nav .plus svg{width:28px;height:28px;stroke-width:2.6}
  main{padding:20px 14px 110px}h1{font-size:20px}
  .desk{display:none!important}
  .hero{display:flex;flex-direction:column;align-items:center;gap:12px;background:var(--hero);color:#fff;border-radius:22px;padding:20px}
@@ -83,7 +90,9 @@ input[type=color]{padding:2px}
 .filter summary::after{content:"▾";margin-left:8px}.filter[open] summary::after{content:"▴"}
 @media(min-width:761px){.filter summary{display:none}}
 @media(max-width:760px){
- nav button{min-height:48px;min-width:48px}
  .row.bon{flex-direction:column;align-items:stretch;gap:8px}
 }
+button,.btn,label,summary{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+nav svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+@media(min-width:761px){nav svg{display:none}}
 @media print{nav,.btn,header .bar{display:none!important}body{background:#fff}.card{break-inside:avoid}}

@@ -165,7 +165,13 @@ try {
 
     case 'receipts':
         $list = rows("SELECT id,mime,status,result,error,user_id,created FROM receipts ORDER BY status='saved', id DESC LIMIT 100");
-        foreach ($list as &$r) $r['result'] = $r['result'] ? json_decode($r['result'], true) : null;
+        [$id, $start] = explode(':', setting('ki_run', '0:0')) + [1 => '0'];
+        $last = (int)setting('ki_seconds');
+        foreach ($list as &$r) {
+            $r['result'] = $r['result'] ? json_decode($r['result'], true) : null;
+            if ($r['status'] === 'processing' && $r['id'] == $id)
+                $r['ki'] = ['since' => intdiv(time() - (int)$start, 60), 'usual' => $last ? max(1, (int)round($last / 60)) : null];
+        }
         out($list);
 
     case 'receipt_file':

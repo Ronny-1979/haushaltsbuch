@@ -257,8 +257,10 @@ function process_receipt(array $rec): array {
         $r['engine'] = 'Tesseract';
         if (setting('engine') === 'ollama' && setting('model') !== '') {
             $start = time();
+            set_setting('ki_run', $rec['id'] . ':' . $start);
             try {
                 $o = ollama($images);
+                set_setting('ki_seconds', (string)(time() - $start)); // Schätzwert für den nächsten Bon
                 // Gegenprobe: Preise, die Tesseract nirgends sieht, werden als unsicher markiert.
                 $text = str_replace([' ', '.'], ['', ','], implode("\n", array_column($lines, 0)));
                 $seen = fn(int $c) => str_contains($text, number_format(abs($c) / 100, 2, ',', ''));

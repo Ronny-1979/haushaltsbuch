@@ -417,8 +417,10 @@ function process_receipt(array $rec): array {
         $r['engine'] = 'Tesseract';
         if (setting('engine') === 'ollama' && setting('model') !== '') {
             $start = time();
+            set_setting('ki_run', $rec['id'] . ':' . $start);
             try {
                 $o = ollama($images);
+                set_setting('ki_seconds', (string)(time() - $start)); // Schätzwert für den nächsten Bon
                 // Gegenprobe: Preise, die Tesseract nirgends sieht, werden als unsicher markiert.
                 $text = str_replace([' ', '.'], ['', ','], implode("\n", array_column($lines, 0)));
                 $seen = fn(int $c) => str_contains($text, number_format(abs($c) / 100, 2, ',', ''));
@@ -812,7 +814,13 @@ try {
 
     case 'receipts':
         $list = rows("SELECT id,mime,status,result,error,user_id,created FROM receipts ORDER BY status='saved', id DESC LIMIT 100");
-        foreach ($list as &$r) $r['result'] = $r['result'] ? json_decode($r['result'], true) : null;
+        [$id, $start] = explode(':', setting('ki_run', '0:0')) + [1 => '0'];
+        $last = (int)setting('ki_seconds');
+        foreach ($list as &$r) {
+            $r['result'] = $r['result'] ? json_decode($r['result'], true) : null;
+            if ($r['status'] === 'processing' && $r['id'] == $id)
+                $r['ki'] = ['since' => intdiv(time() - (int)$start, 60), 'usual' => $last ? max(1, (int)round($last / 60)) : null];
+        }
         out($list);
 
     case 'receipt_file':
@@ -1022,7 +1030,7 @@ let found=[],seq=0;
 async function search(){const n=++seq,p=Object.fromEntries(Object.entries(filter).filter(x=>x[1]));const r=await api('search',undefined,p);if(n!==seq||!$('#hits'))return;found=r;$('#hits').innerHTML=`<h2>${r.length} Einträge · ${eur(sum(r))}</h2>`+expRows(r)}
 const STATUS={queued:'wartet',processing:'wird gelesen …',ready:'bitte prüfen',error:'Fehler',saved:'gespeichert'};
 function scans(){return `<div class="card drop" id="drop"><h2>Kassenzettel erkennen lassen</h2><p class="mut">Foto oder PDF hierher ziehen oder auswählen. Erkennung: ${D.settings.engine==='ollama'?'Vision-Modell (Ollama)':'Tesseract'}</p><div class="bar" style="justify-content:center"><label class="btn p" style="margin:0">Foto aufnehmen<input type="file" accept="image/*" capture="environment" hidden data-up></label><label class="btn" style="margin:0">Dateien wählen<input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" multiple hidden data-up></label></div></div>
-  <div class="card"><h2>Bons</h2>${receipts.map(r=>`<div class="row bon"><span><b>${esc(r.result?.merchant||'Bon '+r.id)}</b><br><span class="mut">${de(r.created.slice(0,10))} · ${STATUS[r.status]}${r.error?' · '+esc(r.error):''}</span></span><span class="bar">${r.status==='ready'?`<button class="btn p" data-review="${r.id}">Prüfen</button>`:''}${r.status==='error'?`<button class="btn" data-retry="${r.id}">Nochmal</button><button class="btn" data-manual="${r.id}">Von Hand</button>`:''}<a class="btn" href="?a=receipt_file&id=${r.id}" target="_blank">Bild</a>${r.status!=='saved'?`<button class="btn d" data-rdel="${r.id}">Löschen</button>`:''}</span></div>`).join('')||'<p class="mut">Noch kein Bon hochgeladen.</p>'}</div>`}
+  <div class="card"><h2>Bons</h2>${receipts.map(r=>`<div class="row bon"><span><b>${esc(r.result?.merchant||'Bon '+r.id)}</b><br><span class="mut">${de(r.created.slice(0,10))} · ${STATUS[r.status]}${r.ki?` · KI rechnet seit ${r.ki.since} Min., ${r.ki.usual?`der letzte Bon brauchte etwa ${r.ki.usual} Min.`:'Schätzung gibt es ab dem zweiten Bon'}`:''}${r.error?' · '+esc(r.error):''}</span></span><span class="bar">${r.status==='ready'?`<button class="btn p" data-review="${r.id}">Prüfen</button>`:''}${r.status==='error'?`<button class="btn" data-retry="${r.id}">Nochmal</button><button class="btn" data-manual="${r.id}">Von Hand</button>`:''}<a class="btn" href="?a=receipt_file&id=${r.id}" target="_blank">Bild</a>${r.status!=='saved'?`<button class="btn d" data-rdel="${r.id}">Löschen</button>`:''}</span></div>`).join('')||'<p class="mut">Noch kein Bon hochgeladen.</p>'}</div>`}
 function year(){return `<div class="tiles"><div class="card"><div class="mut">${month.slice(0,4)} bezahlt, alle zusammen</div><div class="big">${eur(D.year)}</div></div><div class="card"><div class="mut">Schnitt der letzten Monate mit Ausgaben</div><div class="big">${eur((a=>a.length?sum(a.map(v=>({total:v})))/a.length:0)(Object.values(D.history).filter(v=>v)))}</div></div></div>
   <div class="card"><h2>12 Monate</h2>${bars(12)}</div><div class="card"><h2>Top-Läden ${month.slice(0,4)}</h2>${D.merchants.map(m=>`<button class="row" data-shop="${esc(m.name)}"><span>${esc(m.name)} <span class="mut">${m.n}×</span></span><b>${eur(m.total)}</b></button>`).join('')||'<p class="mut">Noch nichts.</p>'}</div>
   <div class="bar"><a class="btn" href="?a=csv&period=${month}">CSV Monat</a><a class="btn" href="?a=csv&period=${month.slice(0,4)}">CSV Jahr</a><button class="btn" data-print>Drucken / PDF</button></div>`}

@@ -75,7 +75,7 @@ try {
              'year' => (int)one('SELECT COALESCE(SUM(total),0) s FROM expenses WHERE substr(date,1,4)=?', [$y])['s'],
              'merchants' => rows('SELECT merchant name, SUM(total) total, COUNT(*) n FROM expenses WHERE substr(date,1,4)=? GROUP BY lower(merchant) ORDER BY total DESC LIMIT 8', [$y]),
              'expenses' => expenses('date BETWEEN ? AND ?', ["$m-01", "$m-31"]),
-             'users' => rows('SELECT id,name,color,avatar,admin,active FROM users ORDER BY id'),
+             'users' => rows("SELECT id,CASE WHEN deleted=1 THEN substr(name,1,length(name)-length(id)-1)||' (gelöscht)' ELSE name END AS name,color,avatar,admin,active,deleted FROM users ORDER BY id"),
              'categories' => rows('SELECT * FROM categories ORDER BY COALESCE(parent,id), parent IS NOT NULL, id'),
              'recurring' => rows('SELECT * FROM recurring ORDER BY day'),
              'open' => (int)one("SELECT COUNT(*) n FROM receipts WHERE status<>'saved'")['n'],
@@ -190,11 +190,23 @@ try {
         if (!$admin) fail('Nur für Admin', 403);
         $id = (int)($in['id'] ?? 0); $name = str($in['name'] ?? '', 40); $pass = (string)($in['pass'] ?? '');
         if ($name === '') fail('Name fehlt');
+        if ($id && !one('SELECT 1 FROM users WHERE id=? AND deleted=0', [$id])) fail('Person fehlt');
         if ((!$id || $pass !== '') && mb_strlen($pass) < 8) fail('Passwort: mindestens 8 Zeichen');
         if (one('SELECT 1 FROM users WHERE name=? AND id<>?', [$name, $id])) fail('Name ist schon vergeben');
         $f = [$name, color($in['color'] ?? ''), str($in['avatar'] ?? '🙂', 8), empty($in['active']) && $id && $id !== $me['id'] ? 0 : 1];
         if ($id) { q('UPDATE users SET name=?,color=?,avatar=?,active=? WHERE id=?', [...$f, $id]); if ($pass !== '') q('UPDATE users SET pass=? WHERE id=?', [password_hash($pass, PASSWORD_DEFAULT), $id]); }
         else q('INSERT INTO users(name,color,avatar,active,pass) VALUES(?,?,?,?,?)', [...$f, password_hash($pass, PASSWORD_DEFAULT)]);
+        out(['ok' => true]);
+
+    case 'user_delete':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $id = (int)($in['id'] ?? 0);
+        if ($id === (int)$me['id']) fail('Du kannst dich nicht selbst löschen');
+        if (!one('SELECT 1 FROM users WHERE id=? AND deleted=0', [$id])) fail('Person fehlt');
+        q('DELETE FROM recurring WHERE paid_by=?', [$id]);
+        // Mit Ausgaben nur ausblenden, damit die Summen stimmen; der Name wird wieder frei
+        if (one('SELECT 1 FROM expenses WHERE paid_by=?', [$id])) q("UPDATE users SET deleted=1, active=0, admin=0, pass='', name=name||'#'||id WHERE id=?", [$id]);
+        else q('DELETE FROM users WHERE id=?', [$id]);
         out(['ok' => true]);
 
     case 'category_save':
@@ -262,7 +274,7 @@ try {
         $safe = fn($s) => preg_match('/^[=+\-@\t\r]/', (string)$s) ? "'$s" : $s;
         fputcsv($o, ['Datum','Händler','Titel','Position','Menge','Betrag','Kategorie','Bezahlt von','Zahlungsart','Notiz'], ';', '"', '');
         $cats = array_column(rows('SELECT id,name FROM categories'), 'name', 'id');
-        $users = array_column(rows('SELECT id,name FROM users'), 'name', 'id');
+        $users = array_column(rows("SELECT id,CASE WHEN deleted=1 THEN substr(name,1,length(name)-length(id)-1)||' (gelöscht)' ELSE name END AS name FROM users"), 'name', 'id');
         foreach (array_reverse(expenses('date LIKE ?', ["$y%"])) as $e) {
             $line = fn($pos, $qty, $c, $cat) => fputcsv($o, [date('d.m.Y', strtotime($e['date'])), $safe($e['merchant']), $safe($e['title']), $safe($pos), $qty,
                 number_format($c / 100, 2, ',', ''), $cats[$cat] ?? '', $users[$e['paid_by']] ?? '', $safe($e['payment']), $safe($e['note'])], ';', '"', '');

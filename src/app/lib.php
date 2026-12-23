@@ -41,6 +41,8 @@ function migrate(): void {
     CREATE TABLE IF NOT EXISTS rules(k TEXT PRIMARY KEY, category_id INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
     ");
+    if (!in_array('deleted', array_column(rows('PRAGMA table_info(users)'), 'name'), true))
+        db()->exec('ALTER TABLE users ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
     if (!one('SELECT 1 FROM categories')) {
         foreach ([['Lebensmittel','#e08a1e','🛒'],['Getränke','#0e8f9c','🥤'],['Drogerie','#c4548a','🧴'],['Haushalt','#c2483d','🧽'],
                   ['Kleidung','#7a6ad8','👕'],['Kinder','#b0892a','🧸'],['Auto','#2f6fb0','🚗'],['Wohnen','#0f6b52','🏠'],

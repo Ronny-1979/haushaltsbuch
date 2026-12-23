@@ -103,6 +103,8 @@ function migrate(): void {
     CREATE TABLE IF NOT EXISTS rules(k TEXT PRIMARY KEY, category_id INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
     ");
+    if (!in_array('deleted', array_column(rows('PRAGMA table_info(users)'), 'name'), true))
+        db()->exec('ALTER TABLE users ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0');
     if (!one('SELECT 1 FROM categories')) {
         foreach ([['Lebensmittel','#e08a1e','🛒'],['Getränke','#0e8f9c','🥤'],['Drogerie','#c4548a','🧴'],['Haushalt','#c2483d','🧽'],
                   ['Kleidung','#7a6ad8','👕'],['Kinder','#b0892a','🧸'],['Auto','#2f6fb0','🚗'],['Wohnen','#0f6b52','🏠'],
@@ -493,7 +495,7 @@ try {
              'year' => (int)one('SELECT COALESCE(SUM(total),0) s FROM expenses WHERE substr(date,1,4)=?', [$y])['s'],
              'merchants' => rows('SELECT merchant name, SUM(total) total, COUNT(*) n FROM expenses WHERE substr(date,1,4)=? GROUP BY lower(merchant) ORDER BY total DESC LIMIT 8', [$y]),
              'expenses' => expenses('date BETWEEN ? AND ?', ["$m-01", "$m-31"]),
-             'users' => rows('SELECT id,name,color,avatar,admin,active FROM users ORDER BY id'),
+             'users' => rows("SELECT id,CASE WHEN deleted=1 THEN substr(name,1,length(name)-length(id)-1)||' (gelöscht)' ELSE name END AS name,color,avatar,admin,active,deleted FROM users ORDER BY id"),
              'categories' => rows('SELECT * FROM categories ORDER BY COALESCE(parent,id), parent IS NOT NULL, id'),
              'recurring' => rows('SELECT * FROM recurring ORDER BY day'),
              'open' => (int)one("SELECT COUNT(*) n FROM receipts WHERE status<>'saved'")['n'],
@@ -608,11 +610,23 @@ try {
         if (!$admin) fail('Nur für Admin', 403);
         $id = (int)($in['id'] ?? 0); $name = str($in['name'] ?? '', 40); $pass = (string)($in['pass'] ?? '');
         if ($name === '') fail('Name fehlt');
+        if ($id && !one('SELECT 1 FROM users WHERE id=? AND deleted=0', [$id])) fail('Person fehlt');
         if ((!$id || $pass !== '') && mb_strlen($pass) < 8) fail('Passwort: mindestens 8 Zeichen');
         if (one('SELECT 1 FROM users WHERE name=? AND id<>?', [$name, $id])) fail('Name ist schon vergeben');
         $f = [$name, color($in['color'] ?? ''), str($in['avatar'] ?? '🙂', 8), empty($in['active']) && $id && $id !== $me['id'] ? 0 : 1];
         if ($id) { q('UPDATE users SET name=?,color=?,avatar=?,active=? WHERE id=?', [...$f, $id]); if ($pass !== '') q('UPDATE users SET pass=? WHERE id=?', [password_hash($pass, PASSWORD_DEFAULT), $id]); }
         else q('INSERT INTO users(name,color,avatar,active,pass) VALUES(?,?,?,?,?)', [...$f, password_hash($pass, PASSWORD_DEFAULT)]);
+        out(['ok' => true]);
+
+    case 'user_delete':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $id = (int)($in['id'] ?? 0);
+        if ($id === (int)$me['id']) fail('Du kannst dich nicht selbst löschen');
+        if (!one('SELECT 1 FROM users WHERE id=? AND deleted=0', [$id])) fail('Person fehlt');
+        q('DELETE FROM recurring WHERE paid_by=?', [$id]);
+        // Mit Ausgaben nur ausblenden, damit die Summen stimmen; der Name wird wieder frei
+        if (one('SELECT 1 FROM expenses WHERE paid_by=?', [$id])) q("UPDATE users SET deleted=1, active=0, admin=0, pass='', name=name||'#'||id WHERE id=?", [$id]);
+        else q('DELETE FROM users WHERE id=?', [$id]);
         out(['ok' => true]);
 
     case 'category_save':
@@ -680,7 +694,7 @@ try {
         $safe = fn($s) => preg_match('/^[=+\-@\t\r]/', (string)$s) ? "'$s" : $s;
         fputcsv($o, ['Datum','Händler','Titel','Position','Menge','Betrag','Kategorie','Bezahlt von','Zahlungsart','Notiz'], ';', '"', '');
         $cats = array_column(rows('SELECT id,name FROM categories'), 'name', 'id');
-        $users = array_column(rows('SELECT id,name FROM users'), 'name', 'id');
+        $users = array_column(rows("SELECT id,CASE WHEN deleted=1 THEN substr(name,1,length(name)-length(id)-1)||' (gelöscht)' ELSE name END AS name FROM users"), 'name', 'id');
         foreach (array_reverse(expenses('date LIKE ?', ["$y%"])) as $e) {
             $line = fn($pos, $qty, $c, $cat) => fputcsv($o, [date('d.m.Y', strtotime($e['date'])), $safe($e['merchant']), $safe($e['title']), $safe($pos), $qty,
                 number_format($c / 100, 2, ',', ''), $cats[$cat] ?? '', $users[$e['paid_by']] ?? '', $safe($e['payment']), $safe($e['note'])], ';', '"', '');
@@ -774,7 +788,7 @@ function more(){const catOpts=D.categories.map(c=>`<option value="${c.id}">${esc
   return `<div class="two"><section class="card"><h2>Wiederkehrende Ausgaben</h2>${D.recurring.map(r=>`<div class="row"><span>${esc(r.merchant)}<br><span class="mut">am ${r.day}. · ${esc(user(r.paid_by).name)}</span></span><span class="bar"><b>${eur(r.total)}</b><button class="btn d" data-recdel="${r.id}">Beenden</button></span></div>`).join('')}
   <form data-form="recurring_save"><label>Empfänger<input name="merchant" required placeholder="Miete"></label><label>Betrag in €<input name="total" required inputmode="decimal"></label><label>Tag im Monat<input name="day" type="number" min="1" max="31" value="1"></label><label>Kategorie<select name="category_id">${catOpts}</select></label><label>Bezahlt von<select name="paid_by">${D.users.filter(u=>u.active).map(u=>`<option value="${u.id}" ${u.id==D.me.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select></label><button class="btn p">Anlegen</button></form></section>
   ${D.me.admin?`<section class="card"><h2>Kategorie anlegen</h2><form data-form="category_save"><label>Name<input name="name" required></label><label>Unterkategorie von<select name="parent"><option value="">– eigene Hauptkategorie –</option>${D.categories.filter(c=>!c.parent).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>Symbol (Emoji)<input name="icon"></label><label>Farbe<input type="color" name="color" value="#0f6b52"></label><button class="btn p">Anlegen</button></form></section>`:''}
-  ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
+  ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.filter(u=>!u.deleted).map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
   <section class="card" id="ki"><h2>Bon-Erkennung</h2><p class="mut">Lädt …</p></section>`:''}
   <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Design: ${DESIGN[design]}</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
 
@@ -864,7 +878,7 @@ function editor(e,receipt){
       dlg.close();month=body.date.slice(0,7);await load()}catch(x){err(x.message)}finally{busy=false}};
 }
 function userForm(id){const u=D.users.find(x=>x.id==id)||{id:0,name:'',color:'#2f6fb0',avatar:'🙂',active:1};
-  dlg.className='';dlg.innerHTML=`<form data-form="user_save"><h2>${u.id?'Person ändern':'Neue Person'}</h2><input type="hidden" name="id" value="${u.id}"><label>Name<input name="name" value="${esc(u.name)}" required></label><label>Passwort ${u.id?'(leer = unverändert)':''}<input type="password" name="pass" autocomplete="new-password"></label><label>Avatar (Emoji)<input name="avatar" value="${esc(u.avatar)}"></label><label>Farbe<input type="color" name="color" value="${esc(u.color)}"></label><label><input type="checkbox" name="active" ${u.active?'checked':''}>Aktiv</label><div class="actions"><button type="button" class="btn" data-close>Abbrechen</button><button class="btn p">Speichern</button></div></form>`;dlg.showModal()}
+  dlg.className='';dlg.innerHTML=`<form data-form="user_save"><h2>${u.id?'Person ändern':'Neue Person'}</h2><input type="hidden" name="id" value="${u.id}"><label>Name<input name="name" value="${esc(u.name)}" required></label><label>Passwort ${u.id?'(leer = unverändert)':''}<input type="password" name="pass" autocomplete="new-password"></label><label>Avatar (Emoji)<input name="avatar" value="${esc(u.avatar)}"></label><label>Farbe<input type="color" name="color" value="${esc(u.color)}"></label><label><input type="checkbox" name="active" ${u.active?'checked':''}>Aktiv</label><div class="actions">${u.id&&u.id!=D.me.id?`<button type="button" class="btn d" data-udel="${u.id}">Löschen</button>`:''}<button type="button" class="btn" data-close>Abbrechen</button><button class="btn p">Speichern</button></div></form>`;dlg.showModal()}
 const upload=guard(async files=>{if(!files.length)return;const fd=new FormData();for(const f of files)fd.append('files[]',f);const r=await api('upload',fd);if(r.problems.length)alert(r.problems.join('\n'));view='scan';await load()});
 
 document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
@@ -880,6 +894,7 @@ document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('bu
   else if(d.manual){const r=receipts.find(x=>x.id==d.manual);editor({receipt_id:r.id},r)}
   else if(d.retry){await api('receipt_retry',{id:+d.retry});await load()}
   else if(d.rdel){if(confirm('Bon löschen?')){await api('receipt_delete',{id:+d.rdel});await load()}}
+  else if(d.udel){if(confirm(user(d.udel).name+' löschen?\n\nBisherige Ausgaben bleiben erhalten, wiederkehrende Ausgaben dieser Person werden beendet.')){await api('user_delete',{id:+d.udel});dlg.close();await load()}}
   else if(d.recdel){if(confirm('Diese wiederkehrende Ausgabe beenden?')){await api('recurring_delete',{id:+d.recdel});await load()}}
   else if(d.user!==undefined)userForm(d.user);
   else if('kiinstall' in d){await api('ki_install',{});await ki()}

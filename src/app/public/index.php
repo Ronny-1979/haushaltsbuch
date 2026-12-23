@@ -16,7 +16,10 @@ $a = (string)($_GET['a'] ?? '');
 if ($a === '') {
     $v = filemtime(__DIR__ . '/app.js') . '-' . filemtime(__DIR__ . '/app.css');
     echo "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">",
-         "<meta name=\"csrf\" content=\"{$_SESSION['csrf']}\"><title>Haushaltsbuch</title><link rel=\"stylesheet\" href=\"app.css?v=$v\"></head>",
+         "<meta name=\"csrf\" content=\"{$_SESSION['csrf']}\"><title>Haushaltsbuch</title>",
+         "<link rel=\"icon\" href=\"favicon.svg\" type=\"image/svg+xml\"><link rel=\"apple-touch-icon\" href=\"apple-touch-icon.png\"><link rel=\"manifest\" href=\"manifest.json\">",
+         "<meta name=\"apple-mobile-web-app-title\" content=\"Haushaltsbuch\"><meta name=\"theme-color\" content=\"#f4f5f2\" media=\"(prefers-color-scheme:light)\"><meta name=\"theme-color\" content=\"#0d1412\" media=\"(prefers-color-scheme:dark)\">",
+         "<link rel=\"stylesheet\" href=\"app.css?v=$v\"></head>",
          "<body><div id=\"root\"></div><dialog id=\"dlg\"></dialog><script src=\"app.js?v=$v\"></script></body></html>";
     exit;
 }

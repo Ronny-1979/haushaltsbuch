@@ -95,4 +95,6 @@ input[type=color]{padding:2px}
 button,.btn,label,summary{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 nav svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 @media(min-width:761px){nav svg{display:none}}
+html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+@media(max-width:760px){input,select,textarea{font-size:16px!important}}
 @media print{nav,.btn,header .bar{display:none!important}body{background:#fff}.card{break-inside:avoid}}

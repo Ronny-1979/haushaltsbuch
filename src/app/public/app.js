@@ -187,3 +187,5 @@ document.addEventListener('submit',guard(async ev=>{const f=ev.target,a=f.datase
   await api(a,b);dlg.close();await load();if(a==='password')alert('Passwort geändert')}));
 matchMedia('(max-width:760px)').addEventListener('change',()=>D&&render());
 load().catch(e=>{if(!$('#login'))$('#root').innerHTML=`<p class="login err">${esc(e.message)}</p>`});
+// iOS ignoriert user-scalable=no, deshalb Zweifinger-Zoom hier abfangen
+document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});

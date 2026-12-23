@@ -433,7 +433,7 @@ $a = (string)($_GET['a'] ?? '');
 
 if ($a === '') {
     $v = filemtime(__DIR__ . '/app.js') . '-' . filemtime(__DIR__ . '/app.css');
-    echo "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">",
+    echo "<!DOCTYPE html><html lang=\"de\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no\">",
          "<meta name=\"csrf\" content=\"{$_SESSION['csrf']}\"><title>Haushaltsbuch</title><link rel=\"stylesheet\" href=\"app.css?v=$v\"></head>",
          "<body><div id=\"root\"></div><dialog id=\"dlg\"></dialog><script src=\"app.js?v=$v\"></script></body></html>";
     exit;
@@ -883,6 +883,8 @@ document.addEventListener('submit',guard(async ev=>{const f=ev.target,a=f.datase
   await api(a,b);dlg.close();await load();if(a==='password')alert('Passwort geändert')}));
 matchMedia('(max-width:760px)').addEventListener('change',()=>D&&render());
 load().catch(e=>{if(!$('#login'))$('#root').innerHTML=`<p class="login err">${esc(e.message)}</p>`});
+// iOS ignoriert user-scalable=no, deshalb Zweifinger-Zoom hier abfangen
+document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});
 __HB_ENDE__
 cat > "$APP/public/app.css" <<'__HB_ENDE__'
 :root{--bg:#f4f5f2;--card:#fff;--ink:#16201c;--mut:#56635d;--acc:#0f6b52;--on:#fff;--soft:#b8d4ca;--line:#dde2df;--hero:#10261f;--warn:#fff1d6;--bad:#b3362c}
@@ -982,6 +984,8 @@ input[type=color]{padding:2px}
 button,.btn,label,summary{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 nav svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 @media(min-width:761px){nav svg{display:none}}
+html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
+@media(max-width:760px){input,select,textarea{font-size:16px!important}}
 @media print{nav,.btn,header .bar{display:none!important}body{background:#fff}.card{break-inside:avoid}}
 __HB_ENDE__
 cat > /usr/local/bin/haushaltsbuch <<'__HB_ENDE__'

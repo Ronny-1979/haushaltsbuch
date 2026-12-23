@@ -224,16 +224,24 @@ function read_receipt(array $src, string $tmp): array {
 }
 
 function ollama(array $images): array {
+    // Kleinere Bilder rechnen deutlich schneller, der leere Rand fällt vorher weg.
+    $images = array_map(function ($img) {
+        $small = preg_replace('/\.png$/', '-ki.png', $img);
+        run(['convert', $img, '-resize', '900x1600>', $small]);
+        return $small;
+    }, crop_to_text($images));
+    $cores = max(1, (int)shell_exec('nproc 2>/dev/null'));
     $schema = ['type' => 'object', 'required' => ['merchant', 'date', 'total', 'items'], 'properties' => [
         'merchant' => ['type' => 'string'], 'date' => ['type' => 'string'], 'total' => ['type' => 'number'],
         'items' => ['type' => 'array', 'items' => ['type' => 'object', 'required' => ['name', 'qty', 'price'],
             'properties' => ['name' => ['type' => 'string'], 'qty' => ['type' => 'number'], 'price' => ['type' => 'number']]]]]];
-    $body = json_encode(['model' => setting('model'), 'stream' => false, 'format' => $schema, 'options' => ['temperature' => 0, 'num_ctx' => 8192],
+    $body = json_encode(['model' => setting('model'), 'stream' => false, 'think' => false, 'format' => $schema,
+        'options' => ['temperature' => 0, 'num_ctx' => 8192, 'num_thread' => $cores],
         'messages' => [['role' => 'user', 'images' => array_map(fn($i) => base64_encode(file_get_contents($i)), $images),
         'content' => 'Lies diesen deutschen Kassenzettel. merchant: Laden. date: JJJJ-MM-TT. total: Endsumme in Euro. items: jede Position mit Name, Menge und Zeilenpreis in Euro (Rabatte und Pfandrückgabe negativ). Erfinde nichts.']]]);
     $res = @file_get_contents((cfg('ollama') ?: 'http://127.0.0.1:11434') . '/api/chat', false, stream_context_create(['http' =>
-        ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => $body, 'timeout' => 1200]]));
-    if ($res === false) throw new RuntimeException('Ollama nicht erreichbar');
+        ['method' => 'POST', 'header' => 'Content-Type: application/json', 'content' => $body, 'timeout' => 7200]]));
+    if ($res === false) throw new RuntimeException('KI nicht erreichbar oder nach 2 Stunden nicht fertig');
     $d = json_decode(json_decode($res, true)['message']['content'] ?? '', true);
     if (!is_array($d) || !is_array($d['items'] ?? null)) throw new RuntimeException('Ollama lieferte keine verwertbare Antwort');
     return $d;
@@ -248,6 +256,7 @@ function process_receipt(array $rec): array {
         unset($r['images'], $r['lines']);
         $r['engine'] = 'Tesseract';
         if (setting('engine') === 'ollama' && setting('model') !== '') {
+            $start = time();
             try {
                 $o = ollama($images);
                 // Gegenprobe: Preise, die Tesseract nirgends sieht, werden als unsicher markiert.
@@ -261,7 +270,8 @@ function process_receipt(array $rec): array {
                 $date = preg_match('/^\d{4}-\d{2}-\d{2}$/', (string)($o['date'] ?? '')) ? $o['date'] : $r['date'];
                 $r = ['merchant' => (string)($o['merchant'] ?? '') ?: $r['merchant'], 'date' => $date,
                       'total' => (int)round((float)($o['total'] ?? 0) * 100) ?: $r['total'], 'items' => $items, 'engine' => 'Ollama'];
-            } catch (Throwable $e) { $r['note'] = $e->getMessage() . ' – Tesseract verwendet'; error_log($e->getMessage()); }
+            } catch (Throwable $e) { $r['note'] = $e->getMessage() . ' – Tesseract verwendet.'; error_log($e->getMessage()); }
+            $r['note'] = trim(($r['note'] ?? '') . ' Rechenzeit der KI: ' . max(1, (int)round((time() - $start) / 60)) . ' Min.');
         }
         foreach ($r['items'] as &$i) $i['category_id'] = guess_category($i['name']);
         unset($i);

@@ -80,6 +80,7 @@ input[type=color]{padding:2px}
  :root:not(.light) .legend .row .mbar{flex:none}
 }
 .filter summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:600}
+.filter summary::after{content:"▾";margin-left:8px}.filter[open] summary::after{content:"▴"}
 @media(min-width:761px){.filter summary{display:none}}
 @media(max-width:760px){
  nav button{min-height:48px;min-width:48px}

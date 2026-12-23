@@ -169,6 +169,9 @@ apt-get clean
 
 say "Funktion prüfen"
 curl -fsS "http://127.0.0.1:$PORT/" | grep -q Haushaltsbuch || die "Die Weboberfläche antwortet nicht."
+for s in haushaltsbuch-worker.service haushaltsbuch-ki.path haushaltsbuch-pull.path haushaltsbuch-backup.timer; do
+  systemctl is-active --quiet "$s" || warn "Dienst $s läuft nicht (prüfen: systemctl status $s)"
+done
 IP=$(hostname -I 2>/dev/null | awk '{print $1}')
 say "Fertig!  Haushaltsbuch: http://${IP:-SERVER-IP}:$PORT"
 echo "Befehle: haushaltsbuch {backup|restore DATEI|password NAME|status|logs}"

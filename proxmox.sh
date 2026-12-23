@@ -5,8 +5,9 @@
 set -Eeuo pipefail
 RAW=${HB_RAW:-https://raw.githubusercontent.com/Ronny-1979/haushaltsbuch/main}
 
-say() { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }
-die() { printf '\033[1;31mFehler: %s\033[0m\n' "$*" >&2; exit 1; }
+LOG=${HB_LOG:-/var/log/haushaltsbuch-proxmox.log}
+GAUGE=""; ERRMSG=""
+die() { ERRMSG=$*; [ -n "$GAUGE" ] || printf '\033[1;31mFehler: %s\033[0m\n' "$*" >&2; exit 1; }
 wt() { whiptail --backtitle "Haushaltsbuch" "$@" 3>&1 1>&2 2>&3; }
 cancel() { echo "Abgebrochen, es wurde nichts angelegt."; exit 0; }
 note() { wt --msgbox "$1" 10 70 || true; }
@@ -27,25 +28,86 @@ input() {
 command -v pct >/dev/null || die "Das Script muss auf dem Proxmox-Host laufen."
 
 TMP=$(mktemp -d); ID=""; CREATED=""; DONE=""
+
+gauge_start() { # Titel
+  mkfifo "$TMP/gauge"
+  whiptail --backtitle "Haushaltsbuch" --title "$1" --gauge "Bitte warten ..." 8 72 0 < "$TMP/gauge" &
+  GAUGE=$!
+  exec 9> "$TMP/gauge"
+}
+progress() { printf 'XXX\n%s\n%s\nXXX\n' "$1" "$2" >&9; }
+gauge_stop() {
+  [ -n "$GAUGE" ] || return 0
+  exec 9>&-; wait "$GAUGE" 2>/dev/null || true; GAUGE=""; rm -f "$TMP/gauge"
+}
+clean_log() { sed 's/\x1b\[[0-9;]*[a-zA-Z]//g' | tr '\r' '\n'; }
+
+# Führt install.sh im Container aus und zeigt den Fortschritt an
+install_with_progress() { # Befehl ...
+  local start pid new step p=35 text="Installation startet" n m
+  start=$(wc -c < "$LOG")
+  "$@" >> "$LOG" 2>&1 &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    new=$(tail -c +"$((start + 1))" "$LOG" | clean_log)
+    step=$(grep -a '^==> ' <<<"$new" | tail -n1 || true)
+    case $step in
+      *"System prüfen"*)          p=35; text="System wird geprüft" ;;
+      *"Pakete installieren"*)
+        n=$(grep -acE '^(Get:|Unpacking |Setting up )' <<<"$new" || true)
+        p=$((38 + n * 40 / 300)); [ "$p" -le 78 ] || p=78
+        m=$(grep -aE '^(Unpacking|Setting up) ' <<<"$new" | tail -n1 | awk '{print ($1=="Setting"?$3:$2)}' || true)
+        text="Programme werden installiert ${m:+($m)}" ;;
+      *"Backup vor"*)             p=79; text="Backup wird erstellt" ;;
+      *"Dateien anlegen"*)        p=80; text="Haushaltsbuch wird eingerichtet" ;;
+      *"Admin-Zugang"*)           p=84; text="Admin-Zugang wird angelegt" ;;
+      *"Webserver"*)              p=87; text="Webserver und Dienste werden gestartet" ;;
+      *"Bon-Erkennung"*)
+        p=90; text="Bon-Erkennung wird eingerichtet"
+        if [ "${OCR:-}" = ollama ]; then
+          m=$(tail -c 600 "$LOG" | clean_log | grep -aoE '[0-9]+%' | tail -n1 || true)
+          text="KI wird heruntergeladen, das dauert ${m:+($m)}"
+        fi ;;
+      *"Funktion prüfen"*)        p=98; text="Funktion wird geprüft" ;;
+    esac
+    progress "$p" "$text"
+    sleep 1
+  done
+  wait "$pid"
+}
+
 cleanup() {
-  rm -rf "$TMP"
+  local rc=$?
+  gauge_stop
+  if [ "$rc" -ne 0 ] && [ -s "$LOG" ]; then
+    { echo "${ERRMSG:-Die Installation wurde abgebrochen.}"; echo "Vollständiges Protokoll: $LOG"; echo; tail -n 40 "$LOG" | clean_log; } > "$TMP/fehler"
+    wt --title "Fehler" --scrolltext --textbox "$TMP/fehler" 20 76 || cat "$TMP/fehler"
+  fi
   if [ -n "$CREATED" ] && [ -z "$DONE" ]; then
-    if wt --title "Installation nicht fertig" --yesno "Den angelegten Container $ID wieder löschen?" 9 60; then
-      pct stop "$ID" >/dev/null 2>&1 || true
-      pct destroy "$ID" && echo "Container $ID gelöscht."
+    if wt --title "Installation nicht fertig" --defaultno --yesno "Den angelegten Container $ID wieder löschen?" 9 60; then
+      pct stop "$ID" >> "$LOG" 2>&1 || true
+      pct destroy "$ID" >> "$LOG" 2>&1 && echo "Container $ID gelöscht."
     else
-      echo "Container $ID bleibt. Protokoll: pct exec $ID -- cat /var/log/haushaltsbuch/install.log"
+      echo "Container $ID bleibt."
     fi
   fi
+  [ "$rc" -eq 0 ] || [ -z "$CREATED" ] || echo "Protokoll: $LOG"
+  rm -rf "$TMP"
 }
 trap cleanup EXIT
-curl -fsSL "$RAW/install.sh" -o "$TMP/install.sh" || die "install.sh konnte nicht geladen werden."
+( umask 077; : > "$LOG" )
+curl -fsSL "$RAW/install.sh" -o "$TMP/install.sh" 2>> "$LOG" || die "install.sh konnte nicht geladen werden."
 
 if [ "${1:-}" = update ]; then
   ID=${2:?CT-ID angeben}; pct status "$ID" | grep -q running || die "Container $ID läuft nicht."
   pct exec "$ID" -- test -f /etc/haushaltsbuch/install.env || die "In Container $ID ist kein Haushaltsbuch."
-  pct push "$ID" "$TMP/install.sh" /root/install.sh
-  pct exec "$ID" -- env HB_AUTO=1 bash /root/install.sh
+  gauge_start "Haushaltsbuch wird aktualisiert"
+  progress 32 "Dateien werden übertragen"
+  pct push "$ID" "$TMP/install.sh" /root/install.sh >> "$LOG" 2>&1
+  install_with_progress pct exec "$ID" -- env HB_AUTO=1 bash /root/install.sh || die "Das Update ist fehlgeschlagen."
+  progress 100 "Fertig"; sleep 1; gauge_stop
+  wt --title "Fertig" --msgbox "Haushaltsbuch in Container $ID wurde aktualisiert.\nVorher wurde ein Backup erstellt." 9 64 || true
+  echo "Haushaltsbuch in Container $ID aktualisiert."
   exit 0
 fi
 [ -z "${1:-}" ] || die "Unbekannte Option $1"
@@ -107,34 +169,68 @@ Netzwerk:   $BRIDGE, $IP, Port $PORT
 Erkennung:  ${MODEL:-Tesseract}
 Admin:      $ADMIN" 15 64 || cancel
 
-say "Debian-Vorlage holen"
+gauge_start "Installation läuft"
+progress 2 "Debian-Vorlage wird gesucht"
 TSTORE=$(storages vztmpl | head -n1); [ -n "$TSTORE" ] || die "Kein Speicher für Vorlagen gefunden."
-pveam update >/dev/null || echo "Vorlagenliste konnte nicht aktualisiert werden."
+pveam update >> "$LOG" 2>&1 || echo "Vorlagenliste konnte nicht aktualisiert werden." >> "$LOG"
 ARCH=$(dpkg --print-architecture)   # nur Vorlagen passend zum Prozessor (amd64/arm64)
-AVAIL=$(pveam available --section system | awk '{print $2}')
+AVAIL=$(pveam available --section system 2>> "$LOG" | awk '{print $2}')
 TPL=""; for v in 13 12; do TPL=$(grep "^debian-$v-standard_.*_$ARCH\.tar" <<<"$AVAIL" | sort -V | tail -n1) && break; done
 [ -n "$TPL" ] || die "Keine Debian-Vorlage für $ARCH gefunden."
-pveam list "$TSTORE" | grep -qF -- "$TPL" || pveam download "$TSTORE" "$TPL"
+if ! pveam list "$TSTORE" 2>> "$LOG" | grep -qF -- "$TPL"; then
+  progress 5 "Debian-Vorlage wird heruntergeladen"
+  pveam download "$TSTORE" "$TPL" >> "$LOG" 2>&1
+fi
 
-say "Container $ID anlegen (${DISK} GB auf $ROOTFS)"
+progress 15 "Container $ID wird angelegt (${DISK} GB)"
 pct create "$ID" "$TSTORE:vztmpl/$TPL" --hostname "$NAME" --cores "$CORES" --memory "$RAM" --swap 512 \
-  --rootfs "$ROOTFS:$DISK" --net0 "$NET" --unprivileged 1 --features nesting=1 --onboot 1 --ostype debian --timezone host
+  --rootfs "$ROOTFS:$DISK" --net0 "$NET" --unprivileged 1 --features nesting=1 --onboot 1 --ostype debian --timezone host >> "$LOG" 2>&1
 CREATED=1
-pct start "$ID"
+progress 22 "Container wird gestartet"
+pct start "$ID" >> "$LOG" 2>&1
 
-say "Auf das Netzwerk warten"
+progress 28 "Warten auf das Netzwerk"
 ok=""; for _ in $(seq 60); do pct exec "$ID" -- getent hosts deb.debian.org >/dev/null 2>&1 && { ok=1; break; }; sleep 2; done
 [ -n "$ok" ] || die "Container $ID hat kein Netzwerk. Bridge und IP prüfen."
 TZNAME=$(cat /etc/timezone 2>/dev/null || echo Europe/Berlin)
-pct exec "$ID" -- sh -c "echo '$TZNAME' > /etc/timezone"
+pct exec "$ID" -- sh -c "echo '$TZNAME' > /etc/timezone" >> "$LOG" 2>&1
 
-say "Haushaltsbuch installieren"
+progress 32 "Dateien werden übertragen"
 ( umask 077; printf 'export HB_AUTO=1 HB_PORT=%q HB_OCR=%q HB_MODEL=%q HB_ADMIN=%q HB_PASS=%q\n' "$PORT" "$OCR" "$MODEL" "$ADMIN" "$PASS" > "$TMP/env" )
-pct push "$ID" "$TMP/install.sh" /root/install.sh
-pct push "$ID" "$TMP/env" /root/.hb-env --perms 600
-pct exec "$ID" -- bash -c '. /root/.hb-env; rm -f /root/.hb-env; exec bash /root/install.sh' \
-  || die "Installation fehlgeschlagen."
+pct push "$ID" "$TMP/install.sh" /root/install.sh >> "$LOG" 2>&1
+pct push "$ID" "$TMP/env" /root/.hb-env --perms 600 >> "$LOG" 2>&1
+install_with_progress pct exec "$ID" -- bash -c '. /root/.hb-env; rm -f /root/.hb-env; exec bash /root/install.sh' \
+  || die "Die Installation im Container ist fehlgeschlagen."
 DONE=1
+CTIP=$(pct exec "$ID" -- hostname -I 2>> "$LOG" | awk '{print $1}')
 
-CTIP=$(pct exec "$ID" -- hostname -I | awk '{print $1}')
-say "Fertig!  http://$CTIP:$PORT  (CT $ID, Anmeldung: $ADMIN)"
+ERKENNUNG=Tesseract
+if [ "$OCR" = ollama ]; then
+  if grep -aq "Ollama oder Modell konnte nicht\|GB frei sein\|es wird nur Tesseract" "$LOG"; then
+    ERKENNUNG="Tesseract (KI ging nicht, in der App nachholbar)"
+  else ERKENNUNG="Tesseract und $MODEL"; fi
+fi
+progress 100 "Fertig"; sleep 1; gauge_stop
+
+HINWEIS=$(grep -a "läuft nicht (prüfen" "$LOG" | clean_log | grep -a "Dienst" || true)
+cat > "$TMP/info" <<INFO
+Adresse:    http://$CTIP:$PORT
+Anmeldung:  $ADMIN (dein gewähltes Passwort)
+
+Container:  $ID ($NAME)
+Festplatte: $DISK GB auf $ROOTFS
+RAM / CPU:  $RAM MB / $CORES Kerne
+Netzwerk:   $BRIDGE, $IP
+Erkennung:  $ERKENNUNG
+
+Wichtig (Befehle auf dem Proxmox-Host):
+  Backup:    pct exec $ID -- haushaltsbuch backup
+  Passwort:  pct exec $ID -- haushaltsbuch password $ADMIN
+  Update:    siehe README auf GitHub
+Ein Backup läuft zusätzlich jede Nacht im Container.
+$([ "$IP" = dhcp ] && echo "Tipp: Die IP im Router fest vergeben, sonst kann sie sich ändern.")
+$HINWEIS
+INFO
+wt --title "Installation fertig" --msgbox "$(cat "$TMP/info")" 22 76 || true
+clear 2>/dev/null || true
+cat "$TMP/info"

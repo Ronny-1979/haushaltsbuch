@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Haushaltsbuch – Installation / Update:  bash install.sh      Entfernen:  bash install.sh --uninstall
 set -Eeuo pipefail
+export LANG=C.UTF-8 LC_ALL=C.UTF-8; unset LANGUAGE   # keine locale-Warnungen
 APP=/opt/haushaltsbuch; DATA=/var/lib/haushaltsbuch; ETC=/etc/haushaltsbuch; BACKUPS=/var/backups/haushaltsbuch; LOGDIR=/var/log/haushaltsbuch
 LOG=$LOGDIR/install.log
 say()  { printf '\n\033[1;32m==> %s\033[0m\n' "$*"; }

@@ -735,10 +735,20 @@ function cats(){const m=new Map(),add=(id,v)=>{const k=mainCat(id);m.set(k,(m.ge
 function ring(){const c=cats(),t=c.reduce((s,x)=>s+x[1],0);let a=0;if(!t)return 'var(--line)';return 'conic-gradient('+c.map(([k,v])=>{const s=a;a+=v/t*100;return `${k.color} ${s}% ${a}%`}).join(',')+')'}
 function legend(){const c=cats(),max=Math.max(1,...c.map(x=>x[1]));return '<div class="legend">'+(c.map(([k,v])=>`<button class="row" data-cat="${k.id}"><span><i class="dot" style="background:${esc(k.color)}"></i>${esc(k.icon)} ${esc(k.name)}</span><b>${eur(v)}</b><i class="mbar" style="width:${v/max*100}%;margin-right:${100-v/max*100}%;background:${esc(k.color)}"></i></button>`).join('')||'<p class="mut">Noch keine Ausgaben in diesem Monat.</p>')+'</div>'}
 function bars(n){const a=Object.entries(D.history).slice(-n),max=Math.max(1,...a.map(x=>x[1]));return '<div class="bars">'+a.map(([m,v])=>`<button class="${m===month?'on':''}" data-month="${m}" title="${monthName(m)}: ${eur(v)}"><i style="height:${Math.max(2,v/max*180)}px"></i>${monthName(m,true)}</button>`).join('')+'</div>'}
+let curveDays=[];
 function curve(){const days=new Date(+month.slice(0,4),+month.slice(5),0).getDate(),last=month===D.today.slice(0,7)?+D.today.slice(8):days,t=sum(D.expenses);
-  let run=0,pts=[];for(let d=1;d<=last;d++){run+=sum(D.expenses.filter(e=>+e.date.slice(8)===d));pts.push([(d-1)/(days-1)*590+5,165-(t?run/t:0)*145])}
-  const l=pts.map((p,i)=>(i?'L':'M')+p.join(' ')).join(''),e=pts[pts.length-1];
-  return `<svg viewBox="0 0 600 175" style="width:100%" role="img" aria-label="Verlauf der Zahlungen, Stand ${eur(t)}"><path d="${l}L${e[0]} 170L5 170Z" fill="var(--soft)" opacity=".55"/><path d="${l}" fill="none" stroke="var(--acc)" stroke-width="4" stroke-linejoin="round"/><circle cx="${e[0]}" cy="${e[1]}" r="6" fill="var(--acc)"/><line x1="0" y1="170" x2="600" y2="170" stroke="var(--line)"/></svg>`}
+  const mm=month.slice(5),x=d=>(d-1)/(days-1)*580+10;let run=0;curveDays=[];
+  for(let d=1;d<=days;d++){const v=sum(D.expenses.filter(e=>+e.date.slice(8)===d));run+=v;curveDays.push({x:x(d),y:165-(t?run/t:0)*145,v,run,label:d+'.'+mm+'.'})}
+  const show=curveDays.slice(0,Math.max(last,...D.expenses.map(e=>+e.date.slice(8)))),end=show[show.length-1];
+  const l=show.map((p,i)=>(i?'L':'M')+p.x+' '+p.y).join(''),spent=show.filter(p=>p.v),sel=spent[spent.length-1];
+  return `<p class="mut">So viel war bis zu welchem Tag ausgegeben. Tippe auf die Linie.</p>
+  <svg class="curve" viewBox="0 0 600 175" role="img" aria-label="Verlauf der Ausgaben, Stand ${eur(t)}"><path d="${l}L${end.x} 170L10 170Z" fill="var(--soft)" opacity=".55"/><path d="${l}" fill="none" stroke="var(--acc)" stroke-width="4" stroke-linejoin="round"/>${spent.map(p=>`<circle cx="${p.x}" cy="${p.y}" r="6" fill="var(--acc)"/>`).join('')}<line id="cmark" x1="${sel?sel.x:10}" x2="${sel?sel.x:10}" y1="8" y2="170" stroke="var(--mut)" stroke-dasharray="5 5"/><line x1="0" y1="170" x2="600" y2="170" stroke="var(--line)"/></svg>
+  <div class="axis"><span>1.${mm}.</span><span>${Math.ceil(days/2)}.${mm}.</span><span>${days}.${mm}.</span></div>
+  <p class="cinfo" id="cinfo">${sel?dayText(sel):''}</p>`}
+const dayText=p=>`<b>${p.label}</b> ${p.v?'+ '+eur(p.v):'nichts ausgegeben'} · zusammen <b>${eur(p.run)}</b>`;
+function pick(ev){const s=ev.target.closest&&ev.target.closest('svg.curve');if(!s||!curveDays.length)return;const r=s.getBoundingClientRect(),px=(ev.clientX-r.left)/r.width*600;
+  const p=curveDays.reduce((a,b)=>Math.abs(b.x-px)<Math.abs(a.x-px)?b:a);$('#cmark').setAttribute('x1',p.x);$('#cmark').setAttribute('x2',p.x);$('#cinfo').innerHTML=dayText(p)}
+document.addEventListener('pointerdown',pick);document.addEventListener('pointermove',pick);
 const expRows=a=>a.map(e=>`<button class="row" data-exp="${e.id}"><span><i class="dot" style="background:${esc(mainCat(e.category_id).color)}"></i>${esc(e.merchant)}${e.title?' · '+esc(e.title):''}<br><span class="mut">${de(e.date)} · ${esc(cat(e.category_id).name)} · ${esc(user(e.paid_by).avatar)} ${esc(user(e.paid_by).name)}</span></span><b>${eur(e.total)}</b></button>`).join('')||'<p class="mut">Nichts gefunden.</p>';
 
 function start(){const t=sum(D.expenses),h=Object.values(D.history),prev=h[h.length-2],diff=t-prev;
@@ -746,7 +756,7 @@ function start(){const t=sum(D.expenses),h=Object.values(D.history),prev=h[h.len
   return `<div class="hero"><div class="donut" style="background:${ring()}"><div class="hole"><span>Alle zusammen</span><b>${eur(t)}</b><span>bezahlt</span></div></div><div style="font-size:14px;text-align:center">${who.map(([u,v])=>`${esc(u.avatar)} ${esc(u.name)} ${eur(v)}`).join(' · ')}</div></div>
   <div class="tiles desk"><div class="card"><div class="mut">Im Monat bezahlt, alle zusammen</div><div class="big">${eur(t)}</div><div class="mut">${prev?eur(Math.abs(diff))+(diff<0?' weniger':' mehr')+' als im Vormonat':'Kein Vormonat zum Vergleich'}</div></div>${who.map(([u,v])=>`<div class="card"><div class="mut"><i class="dot" style="background:${esc(u.color)}"></i>${esc(u.avatar)} ${esc(u.name)} bezahlt</div><div class="big">${eur(v)}</div><div class="mut">${t?Math.round(v/t*100):0} % aller Ausgaben</div></div>`).join('')}</div>
   <div class="two"><section class="card"><h2 class="desk">Wofür</h2><div class="donutwrap"><div class="donut desk" style="background:${ring()}"><div class="hole"></div></div>${legend()}</div></section><section class="card"><h2>Letzte 6 Monate</h2>${bars(6)}</section></div>
-  <div class="two"><section class="card"><h2>Schon bezahlt: ${eur(t)}</h2>${curve()}</section><section class="card"><h2>Zuletzt erfasst</h2>${expRows(D.expenses.slice(0,5))}</section></div>`}
+  <div class="two">${t?`<section class="card"><h2>Schon bezahlt: ${eur(t)}</h2>${curve()}</section>`:''}<section class="card"><h2>Zuletzt erfasst</h2>${expRows(D.expenses.slice(0,5))}</section></div>`}
 function list(){const opt=(v,t,s)=>`<option value="${v}" ${v==s?'selected':''}>${esc(t)}</option>`;
   return `<form class="card" id="search"><label>Suche (Laden, Artikel, Notiz)<input name="q" value="${esc(filter.q)}"></label><details class="filter" ${innerWidth>760||filter.cat||filter.user||filter.from||filter.to?'open':''}><summary>Filter</summary><div class="two"><label>Kategorie<select name="cat">${opt('','Alle',filter.cat)}${D.categories.map(c=>opt(c.id,(c.parent?'– ':'')+c.name,filter.cat)).join('')}</select></label><label>Bezahlt von<select name="user">${opt('','Alle',filter.user)}${D.users.map(u=>opt(u.id,u.name,filter.user)).join('')}</select></label><label>Von<input type="date" name="from" value="${esc(filter.from)}"></label><label>Bis<input type="date" name="to" value="${esc(filter.to)}"></label></div></details></form><div class="card" id="hits"></div>`}
 let found=[],seq=0;
@@ -989,6 +999,9 @@ nav svg{fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke
 @media(min-width:761px){nav svg{display:none}}
 html{touch-action:pan-x pan-y;-webkit-text-size-adjust:100%;text-size-adjust:100%}
 @media(max-width:760px){input,select,textarea{font-size:16px!important}}
+.curve{width:100%;touch-action:pan-y;cursor:pointer}
+.axis{display:flex;justify-content:space-between;color:var(--mut);font-size:12px}
+.cinfo{text-align:center;margin-bottom:0}
 @media print{nav,.btn,header .bar{display:none!important}body{background:#fff}.card{break-inside:avoid}}
 __HB_ENDE__
 cat > /usr/local/bin/haushaltsbuch <<'__HB_ENDE__'

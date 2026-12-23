@@ -12,9 +12,10 @@ ask()  { local q=$1 def=${2:-} a=""; if [ -r /dev/tty ] && [ -z "${HB_AUTO:-}" ]
 
 uninstall() {
   [ "$(ask 'Haushaltsbuch wirklich entfernen? (j/N)' "${HB_YES:-N}")" = j ] || exit 0
-  systemctl disable --now haushaltsbuch-worker.service haushaltsbuch-backup.timer 2>/dev/null || true
+  systemctl disable --now haushaltsbuch-worker.service haushaltsbuch-backup.timer haushaltsbuch-ki.path haushaltsbuch-pull.path 2>/dev/null || true
   rm -f /etc/systemd/system/haushaltsbuch-{worker.service,backup.service,backup.timer} /etc/nginx/sites-enabled/haushaltsbuch \
-        /etc/nginx/sites-available/haushaltsbuch /etc/php/*/fpm/pool.d/haushaltsbuch.conf /etc/logrotate.d/haushaltsbuch /usr/local/bin/haushaltsbuch
+        /etc/nginx/sites-available/haushaltsbuch /etc/php/*/fpm/pool.d/haushaltsbuch.conf /etc/logrotate.d/haushaltsbuch /usr/local/bin/haushaltsbuch \
+        /etc/systemd/system/haushaltsbuch-{ki,pull}.{path,service} /usr/local/sbin/haushaltsbuch-ki
   systemctl daemon-reload || true
   systemctl reload nginx 2>/dev/null || true
   for s in /etc/php/*/fpm; do v=${s#/etc/php/}; systemctl restart "php${v%/fpm}-fpm" 2>/dev/null || true; done

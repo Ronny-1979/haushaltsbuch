@@ -102,39 +102,47 @@ UNIT
 printf '%s/*.log {\n  weekly\n  rotate 4\n  compress\n  missingok\n  notifempty\n  copytruncate\n  su root adm\n}\n' "$LOGDIR" > /etc/logrotate.d/haushaltsbuch
 chown root:adm "$LOGDIR"; chmod 775 "$LOGDIR"
 
+cat > /etc/systemd/system/haushaltsbuch-ki.path <<UNIT
+[Path]
+PathExists=$DATA/ki.request
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/haushaltsbuch-ki.service <<UNIT
+[Unit]
+Description=Haushaltsbuch KI installieren
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/haushaltsbuch-ki
+StandardOutput=append:$LOGDIR/ki.log
+StandardError=append:$LOGDIR/ki.log
+UNIT
+cat > /etc/systemd/system/haushaltsbuch-pull.path <<UNIT
+[Path]
+PathExists=$DATA/pull.request
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/haushaltsbuch-pull.service <<UNIT
+[Unit]
+Description=Haushaltsbuch Modell herunterladen
+After=ollama.service
+[Service]
+Type=oneshot
+User=haushaltsbuch
+ExecStart=/usr/bin/php $APP/cli.php pull
+UNIT
+
 [ -e /proc/net/if_inet6 ] || sed -i "/listen \[::\]/d" /etc/nginx/sites-available/default 2>/dev/null || true
 nginx -t
 systemctl daemon-reload
-systemctl enable nginx "php$PHPV-fpm" haushaltsbuch-worker.service haushaltsbuch-backup.timer
-systemctl restart "php$PHPV-fpm" nginx haushaltsbuch-worker.service haushaltsbuch-backup.timer
+systemctl enable nginx "php$PHPV-fpm" haushaltsbuch-worker.service haushaltsbuch-backup.timer haushaltsbuch-ki.path haushaltsbuch-pull.path
+systemctl restart "php$PHPV-fpm" nginx haushaltsbuch-worker.service haushaltsbuch-backup.timer haushaltsbuch-ki.path haushaltsbuch-pull.path
 
 say "Bon-Erkennung"
 SUGGEST=""
 if [ "$RAM" -ge 8 ]; then SUGGEST=qwen3-vl:4b; elif [ "$RAM" -ge 5 ]; then SUGGEST=qwen3-vl:2b; fi
 
-# Ohne Grafikkarte nur den CPU-Teil von Ollama entpacken (spart rund 2,4 GB)
-install_ollama() {
-  if [ "$GPU" != "keine gefunden" ]; then
-    curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh
-    return
-  fi
-  curl -fsSL "https://ollama.com/download/ollama-linux-$(dpkg --print-architecture).tar.zst" \
-    | zstd -d | tar -x -C /usr --exclude='*cuda*' --exclude='*mlx*' --exclude='*vulkan*' --exclude='*jetpack*' || return 1
-  id ollama >/dev/null 2>&1 || useradd --system --create-home --home-dir /usr/share/ollama --shell /usr/sbin/nologin ollama || return 1
-  cat > /etc/systemd/system/ollama.service <<'UNIT'
-[Unit]
-Description=Ollama
-After=network-online.target
-[Service]
-ExecStart=/usr/bin/ollama serve
-User=ollama
-Group=ollama
-Restart=always
-RestartSec=3
-[Install]
-WantedBy=multi-user.target
-UNIT
-}
 echo "Tesseract ist installiert und funktioniert immer."
 if [ "$OLD" = 1 ] && [ -z "${HB_OCR:-}" ]; then
   echo "Einstellung zur Erkennung bleibt unverändert."
@@ -151,14 +159,7 @@ else
     MODEL=${HB_MODEL:-$(ask "Modell" "${SUGGEST:-qwen3-vl:2b}")}
     NEED=4; [ "$MODEL" = qwen3-vl:2b ] || NEED=5
     if [ "$FREE" -lt "$NEED" ]; then warn "Für $MODEL müssen $NEED GB frei sein. Übersprungen."
-    elif {
-        { command -v ollama >/dev/null || { apt-get install -y -q zstd && install_ollama; }; } &&
-        mkdir -p /etc/systemd/system/ollama.service.d &&
-        printf '[Service]\nEnvironment="OLLAMA_HOST=127.0.0.1:11434"\n' > /etc/systemd/system/ollama.service.d/nur-lokal.conf &&
-        systemctl daemon-reload && systemctl enable ollama && systemctl restart ollama &&
-        for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done &&
-        ollama pull "$MODEL"
-      }; then cli set model "$MODEL"; cli set engine ollama
+    elif /usr/local/sbin/haushaltsbuch-ki && ollama pull "$MODEL"; then cli set model "$MODEL"; cli set engine ollama
     else warn "Ollama oder Modell konnte nicht installiert werden. Es läuft Tesseract; später einfach install.sh mit HB_OCR=ollama erneut starten."
     fi
   fi

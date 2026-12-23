@@ -60,15 +60,48 @@ function more(){const catOpts=D.categories.map(c=>`<option value="${c.id}">${esc
   <form data-form="recurring_save"><label>Empfänger<input name="merchant" required placeholder="Miete"></label><label>Betrag in €<input name="total" required inputmode="decimal"></label><label>Tag im Monat<input name="day" type="number" min="1" max="31" value="1"></label><label>Kategorie<select name="category_id">${catOpts}</select></label><label>Bezahlt von<select name="paid_by">${D.users.filter(u=>u.active).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><button class="btn p">Anlegen</button></form></section>
   <section class="card"><h2>Kategorie anlegen</h2><form data-form="category_save"><label>Name<input name="name" required></label><label>Unterkategorie von<select name="parent"><option value="">– eigene Hauptkategorie –</option>${D.categories.filter(c=>!c.parent).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>Symbol (Emoji)<input name="icon"></label><label>Farbe<input type="color" name="color" value="#0f6b52"></label><button class="btn p">Anlegen</button></form></section>
   ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
-  <section class="card"><h2>Bon-Erkennung</h2><form data-form="settings"><label>Verfahren<select name="engine"><option value="tesseract">Tesseract (schnell)</option><option value="ollama" ${D.settings.engine==='ollama'?'selected':''}>Vision-Modell über Ollama (genauer)</option></select></label><label>Ollama-Modell<input name="model" value="${esc(D.settings.model)}" placeholder="qwen3-vl:4b"></label><button class="btn p">Speichern</button></form></section>`:''}
+  <section class="card" id="ki"><h2>Bon-Erkennung</h2><p class="mut">Lädt …</p></section>`:''}
   <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Hell / Dunkel</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
+
+const gb=b=>(b/1e9).toLocaleString('de-DE',{maximumFractionDigits:1})+' GB';
+let kiTimer=null;
+async function ki(){clearTimeout(kiTimer);const box=$('#ki');if(!box)return;
+  const k=await api('ki');if(!box.isConnected)return;
+  const loading=k.pull&&!k.pull.done, installing=k.install==='running';
+  const active=k.engine==='ollama'?k.model:'';
+  const use=(m,label)=>active===m?'<b>aktiv</b>':`<button class="btn" data-kiuse="${esc(m)}">${label}</button>`;
+  let h=`<h2>Bon-Erkennung</h2><p class="mut">Arbeitsspeicher ${k.ram} GB · frei auf der Platte ${gb(k.disk)}</p>
+    <div class="row"><span>Tesseract<br><span class="mut">schnell, immer dabei</span></span>${use('','Verwenden')}</div>`;
+  if(!k.running){
+    h+=installing?'<p>KI wird installiert, das dauert ein paar Minuten …</p>'
+      :`${k.install==='error'?'<p class="err">Installation fehlgeschlagen. Protokoll: /var/log/haushaltsbuch/ki.log</p>':''}<div class="actions"><button class="btn p" data-kiinstall>KI installieren</button></div><p class="mut">Lädt Ollama herunter (rund 1,5 GB Download).</p>`;
+  }else{
+    const have=k.models.map(m=>m.name), names=[...new Set([...Object.keys(k.known),...have])];
+    for(const n of names){
+      const m=k.models.find(x=>x.name===n), info=k.known[n];
+      const sub=m?`geladen · ${gb(m.size)}`:`${info[0].toLocaleString('de-DE')} GB Download`;
+      const warn=info&&k.ram<info[1]?` · braucht ${info[1]} GB RAM`:'';
+      h+=`<div class="row"><span>${esc(n)}<br><span class="mut">${sub}${warn}</span></span><span class="bar">${m
+        ?`${use(n,'Verwenden')}<button class="btn d" data-kidel="${esc(n)}">Löschen</button>`
+        :`<button class="btn" data-kipull="${esc(n)}" ${loading?'disabled':''}>Laden</button>`}</span></div>`;
+    }
+    if(loading)h+=`<p>${esc(k.pull.model)}: ${k.pull.percent||0} % <span class="mut">${esc(k.pull.status||'')}</span></p><progress max="100" value="${k.pull.percent||0}" style="width:100%"></progress>`;
+    else if(k.pull&&k.pull.error)h+=`<p class="err">${esc(k.pull.model)}: ${esc(k.pull.error)}</p>`;
+    h+=`<form id="kiform" class="actions"><input name="model" placeholder="anderes Bild-Modell" aria-label="Modellname"><button class="btn" ${loading?'disabled':''}>Laden</button></form>`;
+  }
+  const typing=box.querySelector('#kiform input')?.value||'';
+  box.innerHTML=h;const inp=box.querySelector('#kiform input');if(inp)inp.value=typing;
+  if(loading||installing)kiTimer=setTimeout(()=>ki().catch(()=>{}),2000);
+}
+document.addEventListener('submit',guard(async ev=>{if(ev.target.id!=='kiform')return;ev.preventDefault();
+  const model=ev.target.model.value.trim();if(!model)return;await api('ki_pull',{model});ev.target.reset();await ki()}));
 
 const V={start:['Übersicht','Start',start],list:['Ausgaben','Ausgaben',list],scan:['Kassenzettel','Bons',scans],year:['Jahr','Jahr',year],more:['Einstellungen','Mehr',more]};
 function render(){const m=innerWidth<=760;
   $('#root').innerHTML=`<div class="app"><nav><b>Haushaltsbuch</b>${Object.keys(V).map((k,i)=>(i===2?'<button class="plus" data-add aria-label="Neue Ausgabe">+</button>':'')+`<button data-v="${k}" class="${k===view?'on':''} ${k==='more'&&m?'deskonly':''}">${V[k][m?1:0]}${k==='scan'&&D.open?' ('+D.open+')':''}</button>`).join('')}</nav>
   <main><header><div class="bar"><button class="btn" data-step="-1" aria-label="Vormonat">‹</button><h1>${view==='start'?monthName(month):view==='year'?'Jahr '+month.slice(0,4):view==='list'?'Ausgaben':V[view][0]}</h1><button class="btn" data-step="1" aria-label="Folgemonat">›</button></div>
   <div class="bar">${m?'<button class="btn" data-v="more">⚙ Mehr</button>':''}<button class="btn desk" data-v="scan">Bon hochladen</button><button class="btn p desk" data-add>+ Ausgabe</button></div></header><div class="stack">${V[view][2]()}</div></main></div>`;
-  if(view==='list')guard(search)();poll()}
+  if(view==='list')guard(search)();if(view==='more'&&D.me.admin)ki().catch(e=>alert(e.message));poll()}
 function poll(){clearTimeout(timer);if(view!=='scan'||!receipts.some(r=>r.status==='queued'||r.status==='processing'))return;
   timer=setTimeout(guard(async()=>{const r=await api('receipts');if(JSON.stringify(r)!==JSON.stringify(receipts)){receipts=r;if(!dlg.open)render();else poll()}else poll()}),2500)}
 
@@ -132,6 +165,10 @@ document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('bu
   else if(d.rdel){if(confirm('Bon löschen?')){await api('receipt_delete',{id:+d.rdel});await load()}}
   else if(d.recdel){if(confirm('Diese wiederkehrende Ausgabe beenden?')){await api('recurring_delete',{id:+d.recdel});await load()}}
   else if(d.user!==undefined)userForm(d.user);
+  else if('kiinstall' in d){await api('ki_install',{});await ki()}
+  else if(d.kipull){await api('ki_pull',{model:d.kipull});await ki()}
+  else if(d.kiuse!==undefined){await api('ki_use',{model:d.kiuse});await load()}
+  else if(d.kidel){if(confirm('Modell '+d.kidel+' löschen?')){await api('ki_delete',{model:d.kidel});await load()}}
   else if('print' in d)print();
   else if('theme' in d){const dark=document.documentElement.className?document.documentElement.className==='dark':matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.className=dark?'light':'dark';localStorage.setItem('theme',document.documentElement.className)}
   else if('logout' in d){await api('logout',{});location.reload()}

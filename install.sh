@@ -12,9 +12,10 @@ ask()  { local q=$1 def=${2:-} a=""; if [ -r /dev/tty ] && [ -z "${HB_AUTO:-}" ]
 
 uninstall() {
   [ "$(ask 'Haushaltsbuch wirklich entfernen? (j/N)' "${HB_YES:-N}")" = j ] || exit 0
-  systemctl disable --now haushaltsbuch-worker.service haushaltsbuch-backup.timer 2>/dev/null || true
+  systemctl disable --now haushaltsbuch-worker.service haushaltsbuch-backup.timer haushaltsbuch-ki.path haushaltsbuch-pull.path 2>/dev/null || true
   rm -f /etc/systemd/system/haushaltsbuch-{worker.service,backup.service,backup.timer} /etc/nginx/sites-enabled/haushaltsbuch \
-        /etc/nginx/sites-available/haushaltsbuch /etc/php/*/fpm/pool.d/haushaltsbuch.conf /etc/logrotate.d/haushaltsbuch /usr/local/bin/haushaltsbuch
+        /etc/nginx/sites-available/haushaltsbuch /etc/php/*/fpm/pool.d/haushaltsbuch.conf /etc/logrotate.d/haushaltsbuch /usr/local/bin/haushaltsbuch \
+        /etc/systemd/system/haushaltsbuch-{ki,pull}.{path,service} /usr/local/sbin/haushaltsbuch-ki
   systemctl daemon-reload || true
   systemctl reload nginx 2>/dev/null || true
   for s in /etc/php/*/fpm; do v=${s#/etc/php/}; systemctl restart "php${v%/fpm}-fpm" 2>/dev/null || true; done
@@ -283,6 +284,88 @@ function process_receipt(array $rec): array {
     }
 }
 __HB_ENDE__
+cat > "$APP/ki.php" <<'__HB_ENDE__'
+<?php
+declare(strict_types=1);
+// Verwaltung der KI-Modelle (Ollama): Liste, Herunterladen, Löschen
+
+const KI_MODELS = [ // Name => [Download in GB, empfohlener RAM in GB]
+    'qwen3-vl:2b' => [1.9, 6],
+    'qwen3-vl:4b' => [3.3, 8],
+    'qwen3-vl:8b' => [6.2, 16],
+];
+
+function ki_url(): string { return cfg('ollama') ?: 'http://127.0.0.1:11434'; }
+
+function ki_http(string $method, string $path, ?array $body = null): ?array {
+    $res = @file_get_contents(ki_url() . $path, false, stream_context_create(['http' => [
+        'method' => $method, 'header' => 'Content-Type: application/json',
+        'content' => $body === null ? '' : json_encode($body), 'timeout' => 10]]));
+    return $res === false ? null : (json_decode($res, true) ?: []);
+}
+
+function ki_valid(string $m): bool {
+    return strlen($m) <= 80 && (bool)preg_match('~^[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)?(:[a-zA-Z0-9._-]+)?$~D', $m);
+}
+
+function ki_progress(array $p): void {
+    $f = cfg('data') . '/pull.json';
+    file_put_contents("$f.tmp", json_encode($p + ['time' => time()]));
+    rename("$f.tmp", $f);
+}
+
+function ki_pull_state(): ?array {
+    $p = json_decode((string)@file_get_contents(cfg('data') . '/pull.json'), true);
+    if (!is_array($p)) return null;
+    // Seit 15 Minuten keine Meldung mehr: abgebrochen
+    if (empty($p['done']) && time() - (int)($p['time'] ?? 0) > 900) return ['model' => $p['model'] ?? '', 'done' => true, 'error' => 'Download abgebrochen, bitte erneut starten'];
+    return $p;
+}
+
+function ki_status(): array {
+    $tags = ki_http('GET', '/api/tags');
+    $install = trim((string)@file_get_contents('/run/haushaltsbuch-ki'));
+    if (is_file(cfg('data') . '/ki.request')) $install = 'running';
+    preg_match('/MemTotal:\s+(\d+)/', (string)@file_get_contents('/proc/meminfo'), $m);
+    return [
+        'running' => $tags !== null,
+        'install' => $install,
+        'models' => array_map(fn($x) => ['name' => (string)$x['name'], 'size' => (int)$x['size']], $tags['models'] ?? []),
+        'known' => KI_MODELS,
+        'engine' => setting('engine', 'tesseract'),
+        'model' => setting('model'),
+        'pull' => ki_pull_state(),
+        'disk' => (float)@disk_free_space(cfg('data')),
+        'ram' => (int)round((int)($m[1] ?? 0) / 1048576),
+    ];
+}
+
+/** Wird als Dienst im Hintergrund ausgeführt (cli.php pull). */
+function ki_pull_run(): void {
+    $req = cfg('data') . '/pull.request';
+    $model = trim((string)@file_get_contents($req));
+    @unlink($req);
+    if (!ki_valid($model)) return;
+    ki_progress(['model' => $model, 'percent' => 0, 'status' => 'Download startet']);
+    $h = @fopen(ki_url() . '/api/pull', 'r', false, stream_context_create(['http' => [
+        'method' => 'POST', 'header' => 'Content-Type: application/json',
+        'content' => json_encode(['model' => $model, 'stream' => true]), 'timeout' => 600]]));
+    if (!$h) { ki_progress(['model' => $model, 'done' => true, 'error' => 'Download nicht möglich. Name prüfen.']); return; }
+    $ok = false; $error = ''; $last = 0; $percent = 0;
+    while (($line = fgets($h)) !== false) {
+        $d = json_decode($line, true);
+        if (!is_array($d)) continue;
+        if (!empty($d['error'])) { $error = (string)$d['error']; break; }
+        if (($d['status'] ?? '') === 'success') $ok = true;
+        if (!empty($d['total']) && $d['total'] > 100000000) $percent = (int)floor(($d['completed'] ?? 0) / $d['total'] * 100);
+        if (time() !== $last) { $last = time(); ki_progress(['model' => $model, 'percent' => $percent, 'status' => (string)($d['status'] ?? '')]); }
+    }
+    fclose($h);
+    if ($ok) { set_setting('model', $model); set_setting('engine', 'ollama'); }
+    ki_progress(['model' => $model, 'done' => true, 'percent' => $ok ? 100 : $percent,
+        'error' => $ok ? '' : ($error ?: 'Verbindung abgebrochen, bitte erneut starten')]);
+}
+__HB_ENDE__
 cat > "$APP/worker.php" <<'__HB_ENDE__'
 <?php
 require __DIR__ . '/lib.php';
@@ -312,6 +395,7 @@ __HB_ENDE__
 cat > "$APP/cli.php" <<'__HB_ENDE__'
 <?php
 require __DIR__ . '/lib.php';
+require __DIR__ . '/ki.php';
 if (PHP_SAPI !== 'cli') exit(1);
 [$cmd, $a, $b] = [$argv[1] ?? '', $argv[2] ?? '', getenv('HB_PASS') ?: ''];
 migrate();
@@ -325,6 +409,7 @@ switch ($cmd) {
         if ($cmd === 'admin') q('INSERT INTO users(name,pass,admin) VALUES(?,?,1) ON CONFLICT(name) DO UPDATE SET pass=excluded.pass, admin=1, active=1', [$a, $h]);
         elseif (!q('UPDATE users SET pass=? WHERE name=?', [$h, $a])->rowCount()) { fwrite(STDERR, "Benutzer nicht gefunden\n"); exit(1); }
         break;
+    case 'pull': ki_pull_run(); break;
     case 'set': set_setting($a, $argv[3] ?? ''); break;
     default: fwrite(STDERR, "init | admin NAME | password NAME | set KEY WERT\n"); exit(1);
 }
@@ -333,6 +418,7 @@ cat > "$APP/public/index.php" <<'__HB_ENDE__'
 <?php
 declare(strict_types=1);
 require __DIR__ . '/../lib.php';
+require __DIR__ . '/../ki.php';
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header('Referrer-Policy: same-origin');
@@ -544,10 +630,41 @@ try {
 
     case 'recurring_delete': q('DELETE FROM recurring WHERE id=?', [(int)($in['id'] ?? 0)]); out(['ok' => true]);
 
-    case 'settings':
+    case 'ki':
         if (!$admin) fail('Nur für Admin', 403);
-        set_setting('engine', ($in['engine'] ?? '') === 'ollama' ? 'ollama' : 'tesseract');
-        set_setting('model', str($in['model'] ?? '', 80));
+        out(ki_status());
+
+    case 'ki_install':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        touch(cfg('data') . '/ki.request');
+        out(['ok' => true]);
+
+    case 'ki_pull':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $m = str($in['model'] ?? '', 80);
+        if (!ki_valid($m)) fail('Ungültiger Modellname');
+        $k = ki_status();
+        if (!$k['running']) fail('Ollama läuft nicht');
+        if ($k['pull'] && empty($k['pull']['done'])) fail('Es läuft schon ein Download');
+        $need = (KI_MODELS[$m][0] ?? 4.5) + 0.5;
+        if ($k['disk'] < $need * 1e9) fail('Zu wenig Speicherplatz: nötig sind rund ' . str_replace('.', ',', (string)$need) . ' GB. Auf dem Proxmox-Host: pct resize <CT-ID> rootfs +6G');
+        ki_progress(['model' => $m, 'percent' => 0, 'status' => 'wartet']);
+        file_put_contents(cfg('data') . '/pull.request', $m);
+        out(['ok' => true]);
+
+    case 'ki_delete':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $m = str($in['model'] ?? '', 80);
+        if (!ki_valid($m) || ki_http('DELETE', '/api/delete', ['model' => $m]) === null) fail('Löschen fehlgeschlagen');
+        if (setting('model') === $m) { set_setting('engine', 'tesseract'); set_setting('model', ''); }
+        out(['ok' => true]);
+
+    case 'ki_use':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $m = str($in['model'] ?? '', 80);
+        if ($m !== '' && !in_array($m, array_column(ki_status()['models'], 'name'), true)) fail('Modell ist nicht geladen');
+        set_setting('engine', $m === '' ? 'tesseract' : 'ollama');
+        set_setting('model', $m);
         out(['ok' => true]);
 
     case 'csv':
@@ -638,15 +755,48 @@ function more(){const catOpts=D.categories.map(c=>`<option value="${c.id}">${esc
   <form data-form="recurring_save"><label>Empfänger<input name="merchant" required placeholder="Miete"></label><label>Betrag in €<input name="total" required inputmode="decimal"></label><label>Tag im Monat<input name="day" type="number" min="1" max="31" value="1"></label><label>Kategorie<select name="category_id">${catOpts}</select></label><label>Bezahlt von<select name="paid_by">${D.users.filter(u=>u.active).map(u=>`<option value="${u.id}">${esc(u.name)}</option>`).join('')}</select></label><button class="btn p">Anlegen</button></form></section>
   <section class="card"><h2>Kategorie anlegen</h2><form data-form="category_save"><label>Name<input name="name" required></label><label>Unterkategorie von<select name="parent"><option value="">– eigene Hauptkategorie –</option>${D.categories.filter(c=>!c.parent).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>Symbol (Emoji)<input name="icon"></label><label>Farbe<input type="color" name="color" value="#0f6b52"></label><button class="btn p">Anlegen</button></form></section>
   ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
-  <section class="card"><h2>Bon-Erkennung</h2><form data-form="settings"><label>Verfahren<select name="engine"><option value="tesseract">Tesseract (schnell)</option><option value="ollama" ${D.settings.engine==='ollama'?'selected':''}>Vision-Modell über Ollama (genauer)</option></select></label><label>Ollama-Modell<input name="model" value="${esc(D.settings.model)}" placeholder="qwen3-vl:4b"></label><button class="btn p">Speichern</button></form></section>`:''}
+  <section class="card" id="ki"><h2>Bon-Erkennung</h2><p class="mut">Lädt …</p></section>`:''}
   <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Hell / Dunkel</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
+
+const gb=b=>(b/1e9).toLocaleString('de-DE',{maximumFractionDigits:1})+' GB';
+let kiTimer=null;
+async function ki(){clearTimeout(kiTimer);const box=$('#ki');if(!box)return;
+  const k=await api('ki');if(!box.isConnected)return;
+  const loading=k.pull&&!k.pull.done, installing=k.install==='running';
+  const active=k.engine==='ollama'?k.model:'';
+  const use=(m,label)=>active===m?'<b>aktiv</b>':`<button class="btn" data-kiuse="${esc(m)}">${label}</button>`;
+  let h=`<h2>Bon-Erkennung</h2><p class="mut">Arbeitsspeicher ${k.ram} GB · frei auf der Platte ${gb(k.disk)}</p>
+    <div class="row"><span>Tesseract<br><span class="mut">schnell, immer dabei</span></span>${use('','Verwenden')}</div>`;
+  if(!k.running){
+    h+=installing?'<p>KI wird installiert, das dauert ein paar Minuten …</p>'
+      :`${k.install==='error'?'<p class="err">Installation fehlgeschlagen. Protokoll: /var/log/haushaltsbuch/ki.log</p>':''}<div class="actions"><button class="btn p" data-kiinstall>KI installieren</button></div><p class="mut">Lädt Ollama herunter (rund 1,5 GB Download).</p>`;
+  }else{
+    const have=k.models.map(m=>m.name), names=[...new Set([...Object.keys(k.known),...have])];
+    for(const n of names){
+      const m=k.models.find(x=>x.name===n), info=k.known[n];
+      const sub=m?`geladen · ${gb(m.size)}`:`${info[0].toLocaleString('de-DE')} GB Download`;
+      const warn=info&&k.ram<info[1]?` · braucht ${info[1]} GB RAM`:'';
+      h+=`<div class="row"><span>${esc(n)}<br><span class="mut">${sub}${warn}</span></span><span class="bar">${m
+        ?`${use(n,'Verwenden')}<button class="btn d" data-kidel="${esc(n)}">Löschen</button>`
+        :`<button class="btn" data-kipull="${esc(n)}" ${loading?'disabled':''}>Laden</button>`}</span></div>`;
+    }
+    if(loading)h+=`<p>${esc(k.pull.model)}: ${k.pull.percent||0} % <span class="mut">${esc(k.pull.status||'')}</span></p><progress max="100" value="${k.pull.percent||0}" style="width:100%"></progress>`;
+    else if(k.pull&&k.pull.error)h+=`<p class="err">${esc(k.pull.model)}: ${esc(k.pull.error)}</p>`;
+    h+=`<form id="kiform" class="actions"><input name="model" placeholder="anderes Bild-Modell" aria-label="Modellname"><button class="btn" ${loading?'disabled':''}>Laden</button></form>`;
+  }
+  const typing=box.querySelector('#kiform input')?.value||'';
+  box.innerHTML=h;const inp=box.querySelector('#kiform input');if(inp)inp.value=typing;
+  if(loading||installing)kiTimer=setTimeout(()=>ki().catch(()=>{}),2000);
+}
+document.addEventListener('submit',guard(async ev=>{if(ev.target.id!=='kiform')return;ev.preventDefault();
+  const model=ev.target.model.value.trim();if(!model)return;await api('ki_pull',{model});ev.target.reset();await ki()}));
 
 const V={start:['Übersicht','Start',start],list:['Ausgaben','Ausgaben',list],scan:['Kassenzettel','Bons',scans],year:['Jahr','Jahr',year],more:['Einstellungen','Mehr',more]};
 function render(){const m=innerWidth<=760;
   $('#root').innerHTML=`<div class="app"><nav><b>Haushaltsbuch</b>${Object.keys(V).map((k,i)=>(i===2?'<button class="plus" data-add aria-label="Neue Ausgabe">+</button>':'')+`<button data-v="${k}" class="${k===view?'on':''} ${k==='more'&&m?'deskonly':''}">${V[k][m?1:0]}${k==='scan'&&D.open?' ('+D.open+')':''}</button>`).join('')}</nav>
   <main><header><div class="bar"><button class="btn" data-step="-1" aria-label="Vormonat">‹</button><h1>${view==='start'?monthName(month):view==='year'?'Jahr '+month.slice(0,4):view==='list'?'Ausgaben':V[view][0]}</h1><button class="btn" data-step="1" aria-label="Folgemonat">›</button></div>
   <div class="bar">${m?'<button class="btn" data-v="more">⚙ Mehr</button>':''}<button class="btn desk" data-v="scan">Bon hochladen</button><button class="btn p desk" data-add>+ Ausgabe</button></div></header><div class="stack">${V[view][2]()}</div></main></div>`;
-  if(view==='list')guard(search)();poll()}
+  if(view==='list')guard(search)();if(view==='more'&&D.me.admin)ki().catch(e=>alert(e.message));poll()}
 function poll(){clearTimeout(timer);if(view!=='scan'||!receipts.some(r=>r.status==='queued'||r.status==='processing'))return;
   timer=setTimeout(guard(async()=>{const r=await api('receipts');if(JSON.stringify(r)!==JSON.stringify(receipts)){receipts=r;if(!dlg.open)render();else poll()}else poll()}),2500)}
 
@@ -710,6 +860,10 @@ document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('bu
   else if(d.rdel){if(confirm('Bon löschen?')){await api('receipt_delete',{id:+d.rdel});await load()}}
   else if(d.recdel){if(confirm('Diese wiederkehrende Ausgabe beenden?')){await api('recurring_delete',{id:+d.recdel});await load()}}
   else if(d.user!==undefined)userForm(d.user);
+  else if('kiinstall' in d){await api('ki_install',{});await ki()}
+  else if(d.kipull){await api('ki_pull',{model:d.kipull});await ki()}
+  else if(d.kiuse!==undefined){await api('ki_use',{model:d.kiuse});await load()}
+  else if(d.kidel){if(confirm('Modell '+d.kidel+' löschen?')){await api('ki_delete',{model:d.kidel});await load()}}
   else if('print' in d)print();
   else if('theme' in d){const dark=document.documentElement.className?document.documentElement.className==='dark':matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.className=dark?'light':'dark';localStorage.setItem('theme',document.documentElement.className)}
   else if('logout' in d){await api('logout',{});location.reload()}
@@ -844,6 +998,55 @@ case "${1:-}" in
 esac
 __HB_ENDE__
 chmod 755 /usr/local/bin/haushaltsbuch
+cat > /usr/local/sbin/haushaltsbuch-ki <<'__HB_ENDE__'
+#!/usr/bin/env bash
+# Installiert Ollama (läuft als root). Wird von install.sh oder aus der Weboberfläche gestartet.
+set -uo pipefail
+STATE=/run/haushaltsbuch-ki
+rm -f /var/lib/haushaltsbuch/ki.request
+export DEBIAN_FRONTEND=noninteractive
+echo running > "$STATE"; chmod 644 "$STATE"
+
+install_ollama() {
+  apt-get install -y -q zstd curl || { apt-get update -q && apt-get install -y -q zstd curl; } || return 1
+  if { command -v nvidia-smi >/dev/null && nvidia-smi -L >/dev/null 2>&1; } || [ -e /dev/kfd ]; then
+    curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh
+    return
+  fi
+  # Ohne Grafikkarte nur den CPU-Teil entpacken (spart rund 2,4 GB)
+  curl -fsSL "https://ollama.com/download/ollama-linux-$(dpkg --print-architecture).tar.zst" \
+    | zstd -d | tar -x -C /usr --exclude='*cuda*' --exclude='*mlx*' --exclude='*vulkan*' --exclude='*jetpack*' || return 1
+  id ollama >/dev/null 2>&1 || useradd --system --create-home --home-dir /usr/share/ollama --shell /usr/sbin/nologin ollama || return 1
+  cat > /etc/systemd/system/ollama.service <<'UNIT'
+[Unit]
+Description=Ollama
+After=network-online.target
+[Service]
+ExecStart=/usr/bin/ollama serve
+User=ollama
+Group=ollama
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
+
+start_ollama() {
+  mkdir -p /etc/systemd/system/ollama.service.d &&
+  printf '[Service]\nEnvironment="OLLAMA_HOST=127.0.0.1:11434"\n' > /etc/systemd/system/ollama.service.d/nur-lokal.conf &&
+  systemctl daemon-reload && systemctl enable ollama && systemctl restart ollama || return 1
+  for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/tags >/dev/null && return 0; sleep 2; done
+  return 1
+}
+
+if { command -v ollama >/dev/null || install_ollama; } && start_ollama; then
+  echo ok > "$STATE"
+else
+  echo error > "$STATE"; exit 1
+fi
+__HB_ENDE__
+chmod 755 /usr/local/sbin/haushaltsbuch-ki
 chown -R root:root "$APP"; chmod -R u=rwX,go=rX "$APP"
 chown -R haushaltsbuch:haushaltsbuch "$DATA"; chmod 750 "$DATA"; chmod 700 "$BACKUPS"
 printf 'data="%s"\nollama="http://127.0.0.1:11434"\n' "$DATA" > "$ETC/config.ini"; chmod 644 "$ETC/config.ini"
@@ -948,39 +1151,47 @@ UNIT
 printf '%s/*.log {\n  weekly\n  rotate 4\n  compress\n  missingok\n  notifempty\n  copytruncate\n  su root adm\n}\n' "$LOGDIR" > /etc/logrotate.d/haushaltsbuch
 chown root:adm "$LOGDIR"; chmod 775 "$LOGDIR"
 
+cat > /etc/systemd/system/haushaltsbuch-ki.path <<UNIT
+[Path]
+PathExists=$DATA/ki.request
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/haushaltsbuch-ki.service <<UNIT
+[Unit]
+Description=Haushaltsbuch KI installieren
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/haushaltsbuch-ki
+StandardOutput=append:$LOGDIR/ki.log
+StandardError=append:$LOGDIR/ki.log
+UNIT
+cat > /etc/systemd/system/haushaltsbuch-pull.path <<UNIT
+[Path]
+PathExists=$DATA/pull.request
+[Install]
+WantedBy=multi-user.target
+UNIT
+cat > /etc/systemd/system/haushaltsbuch-pull.service <<UNIT
+[Unit]
+Description=Haushaltsbuch Modell herunterladen
+After=ollama.service
+[Service]
+Type=oneshot
+User=haushaltsbuch
+ExecStart=/usr/bin/php $APP/cli.php pull
+UNIT
+
 [ -e /proc/net/if_inet6 ] || sed -i "/listen \[::\]/d" /etc/nginx/sites-available/default 2>/dev/null || true
 nginx -t
 systemctl daemon-reload
-systemctl enable nginx "php$PHPV-fpm" haushaltsbuch-worker.service haushaltsbuch-backup.timer
-systemctl restart "php$PHPV-fpm" nginx haushaltsbuch-worker.service haushaltsbuch-backup.timer
+systemctl enable nginx "php$PHPV-fpm" haushaltsbuch-worker.service haushaltsbuch-backup.timer haushaltsbuch-ki.path haushaltsbuch-pull.path
+systemctl restart "php$PHPV-fpm" nginx haushaltsbuch-worker.service haushaltsbuch-backup.timer haushaltsbuch-ki.path haushaltsbuch-pull.path
 
 say "Bon-Erkennung"
 SUGGEST=""
 if [ "$RAM" -ge 8 ]; then SUGGEST=qwen3-vl:4b; elif [ "$RAM" -ge 5 ]; then SUGGEST=qwen3-vl:2b; fi
 
-# Ohne Grafikkarte nur den CPU-Teil von Ollama entpacken (spart rund 2,4 GB)
-install_ollama() {
-  if [ "$GPU" != "keine gefunden" ]; then
-    curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh
-    return
-  fi
-  curl -fsSL "https://ollama.com/download/ollama-linux-$(dpkg --print-architecture).tar.zst" \
-    | zstd -d | tar -x -C /usr --exclude='*cuda*' --exclude='*mlx*' --exclude='*vulkan*' --exclude='*jetpack*' || return 1
-  id ollama >/dev/null 2>&1 || useradd --system --create-home --home-dir /usr/share/ollama --shell /usr/sbin/nologin ollama || return 1
-  cat > /etc/systemd/system/ollama.service <<'UNIT'
-[Unit]
-Description=Ollama
-After=network-online.target
-[Service]
-ExecStart=/usr/bin/ollama serve
-User=ollama
-Group=ollama
-Restart=always
-RestartSec=3
-[Install]
-WantedBy=multi-user.target
-UNIT
-}
 echo "Tesseract ist installiert und funktioniert immer."
 if [ "$OLD" = 1 ] && [ -z "${HB_OCR:-}" ]; then
   echo "Einstellung zur Erkennung bleibt unverändert."
@@ -997,14 +1208,7 @@ else
     MODEL=${HB_MODEL:-$(ask "Modell" "${SUGGEST:-qwen3-vl:2b}")}
     NEED=4; [ "$MODEL" = qwen3-vl:2b ] || NEED=5
     if [ "$FREE" -lt "$NEED" ]; then warn "Für $MODEL müssen $NEED GB frei sein. Übersprungen."
-    elif {
-        { command -v ollama >/dev/null || { apt-get install -y -q zstd && install_ollama; }; } &&
-        mkdir -p /etc/systemd/system/ollama.service.d &&
-        printf '[Service]\nEnvironment="OLLAMA_HOST=127.0.0.1:11434"\n' > /etc/systemd/system/ollama.service.d/nur-lokal.conf &&
-        systemctl daemon-reload && systemctl enable ollama && systemctl restart ollama &&
-        for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done &&
-        ollama pull "$MODEL"
-      }; then cli set model "$MODEL"; cli set engine ollama
+    elif /usr/local/sbin/haushaltsbuch-ki && ollama pull "$MODEL"; then cli set model "$MODEL"; cli set engine ollama
     else warn "Ollama oder Modell konnte nicht installiert werden. Es läuft Tesseract; später einfach install.sh mit HB_OCR=ollama erneut starten."
     fi
   fi

@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/../lib.php';
+require __DIR__ . '/../ki.php';
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header('Referrer-Policy: same-origin');
@@ -212,10 +213,41 @@ try {
 
     case 'recurring_delete': q('DELETE FROM recurring WHERE id=?', [(int)($in['id'] ?? 0)]); out(['ok' => true]);
 
-    case 'settings':
+    case 'ki':
         if (!$admin) fail('Nur für Admin', 403);
-        set_setting('engine', ($in['engine'] ?? '') === 'ollama' ? 'ollama' : 'tesseract');
-        set_setting('model', str($in['model'] ?? '', 80));
+        out(ki_status());
+
+    case 'ki_install':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        touch(cfg('data') . '/ki.request');
+        out(['ok' => true]);
+
+    case 'ki_pull':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $m = str($in['model'] ?? '', 80);
+        if (!ki_valid($m)) fail('Ungültiger Modellname');
+        $k = ki_status();
+        if (!$k['running']) fail('Ollama läuft nicht');
+        if ($k['pull'] && empty($k['pull']['done'])) fail('Es läuft schon ein Download');
+        $need = (KI_MODELS[$m][0] ?? 4.5) + 0.5;
+        if ($k['disk'] < $need * 1e9) fail('Zu wenig Speicherplatz: nötig sind rund ' . str_replace('.', ',', (string)$need) . ' GB. Auf dem Proxmox-Host: pct resize <CT-ID> rootfs +6G');
+        ki_progress(['model' => $m, 'percent' => 0, 'status' => 'wartet']);
+        file_put_contents(cfg('data') . '/pull.request', $m);
+        out(['ok' => true]);
+
+    case 'ki_delete':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $m = str($in['model'] ?? '', 80);
+        if (!ki_valid($m) || ki_http('DELETE', '/api/delete', ['model' => $m]) === null) fail('Löschen fehlgeschlagen');
+        if (setting('model') === $m) { set_setting('engine', 'tesseract'); set_setting('model', ''); }
+        out(['ok' => true]);
+
+    case 'ki_use':
+        if (!$admin || !$post) fail('Nur für Admin', 403);
+        $m = str($in['model'] ?? '', 80);
+        if ($m !== '' && !in_array($m, array_column(ki_status()['models'], 'name'), true)) fail('Modell ist nicht geladen');
+        set_setting('engine', $m === '' ? 'tesseract' : 'ollama');
+        set_setting('model', $m);
         out(['ok' => true]);
 
     case 'csv':

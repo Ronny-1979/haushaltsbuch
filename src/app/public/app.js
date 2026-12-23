@@ -7,7 +7,9 @@ const dec=c=>(c/100).toFixed(2).replace('.',',');
 const cents=v=>{let s=String(v).replace(/[€\s]/g,'');if(s.includes(','))s=s.replace(/\./g,'').replace(',','.');const n=Number(s);return s!==''&&isFinite(n)?Math.round(n*100):NaN};
 const monthName=(m,short)=>new Date(m+'-15').toLocaleDateString('de-DE',short?{month:'short'}:{month:'long',year:'numeric'});
 let D=null,view='start',month='',filter={},receipts=[],timer=null;
-const theme=localStorage.getItem('theme');if(theme)document.documentElement.className=theme;
+const DESIGN={'':'Automatisch',light:'Hell',dark:'Dunkel'};
+let design='';try{design=localStorage.getItem('design')||'';localStorage.removeItem('theme')}catch{}
+if(!DESIGN[design])design='';document.documentElement.className=design;
 
 async function api(a,body,params){
   const url='?'+new URLSearchParams({a,...params});
@@ -64,7 +66,7 @@ function more(){const catOpts=D.categories.map(c=>`<option value="${c.id}">${esc
   ${D.me.admin?`<section class="card"><h2>Kategorie anlegen</h2><form data-form="category_save"><label>Name<input name="name" required></label><label>Unterkategorie von<select name="parent"><option value="">– eigene Hauptkategorie –</option>${D.categories.filter(c=>!c.parent).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>Symbol (Emoji)<input name="icon"></label><label>Farbe<input type="color" name="color" value="#0f6b52"></label><button class="btn p">Anlegen</button></form></section>`:''}
   ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
   <section class="card" id="ki"><h2>Bon-Erkennung</h2><p class="mut">Lädt …</p></section>`:''}
-  <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Hell / Dunkel</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
+  <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Design: ${DESIGN[design]}</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
 
 const gb=b=>(b/1e9).toLocaleString('de-DE',{maximumFractionDigits:1})+' GB';
 let kiTimer=null;
@@ -175,7 +177,7 @@ document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('bu
   else if(d.kiuse!==undefined){await api('ki_use',{model:d.kiuse});await load()}
   else if(d.kidel){if(confirm('Modell '+d.kidel+' löschen?')){await api('ki_delete',{model:d.kidel});await load()}}
   else if('print' in d)print();
-  else if('theme' in d){const dark=document.documentElement.className?document.documentElement.className==='dark':matchMedia('(prefers-color-scheme:dark)').matches;document.documentElement.className=dark?'light':'dark';localStorage.setItem('theme',document.documentElement.className)}
+  else if('theme' in d){design={'':'light',light:'dark',dark:''}[design];document.documentElement.className=design;try{localStorage.setItem('design',design)}catch{}render()}
   else if('logout' in d){await api('logout',{});location.reload()}
 }));
 let wait;

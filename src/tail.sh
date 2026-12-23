@@ -56,7 +56,7 @@ server {
     location = / { try_files /nichts @app; }
     location = /index.php { try_files /nichts @app; }
     location ~ ^/app\.(js|css)\$ { expires 1h; }
-    location ~ ^/(favicon\\.svg|manifest\\.json|apple-touch-icon\\.png|icon-(192|512)\\.png)\$ { expires 1h; }
+    location ~ ^/(sw\\.js|favicon\\.svg|manifest\\.json|apple-touch-icon\\.png|icon-(192|512)\\.png)\$ { expires 1h; }
     location / { return 404; }
     location @app {
         include fastcgi_params;

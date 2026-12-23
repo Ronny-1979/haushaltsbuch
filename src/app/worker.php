@@ -1,6 +1,7 @@
 <?php
 require __DIR__ . '/lib.php';
 require __DIR__ . '/ocr.php';
+require __DIR__ . '/push.php';
 $once = in_array('--once', $argv, true);
 q("UPDATE receipts SET status='queued' WHERE status='processing'");
 $last = '';
@@ -16,6 +17,7 @@ while (true) {
                 error_log('Bon ' . $rec['id'] . ': ' . $e->getMessage());
                 q("UPDATE receipts SET status='error', error=? WHERE id=?", [$e->getMessage(), $rec['id']]);
             }
+            try { push_send((int)$rec['user_id']); } catch (Throwable $e) { error_log($e->getMessage()); }
             continue;
         }
     } catch (Throwable $e) { error_log($e->getMessage()); }

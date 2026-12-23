@@ -50,7 +50,8 @@ input[type=color]{padding:2px}
 .item .btn{justify-content:center;padding:0;margin-top:4px}
 .drop{border:2px dashed var(--soft);text-align:center}.drop.over{border-color:var(--acc)}
 .err{color:var(--bad)}
-.login{max-width:360px;margin:12vh auto;padding:0 16px}
+.login{max-width:360px;width:calc(100% - 32px);margin:12vh auto}
+p.login{padding:0 16px}
 @media(max-width:760px){
  nav{position:fixed;left:0;right:0;bottom:0;width:auto;height:calc(72px + env(safe-area-inset-bottom));flex-direction:row;justify-content:space-around;align-items:center;padding:0 4px env(safe-area-inset-bottom);background:var(--card);color:var(--ink);border-top:1px solid var(--line);z-index:2}
  nav{gap:0;align-items:stretch;justify-content:stretch}

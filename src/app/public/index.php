@@ -2,6 +2,7 @@
 declare(strict_types=1);
 require __DIR__ . '/../lib.php';
 require __DIR__ . '/../ki.php';
+require __DIR__ . '/../push.php';
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header('Referrer-Policy: same-origin');
@@ -79,6 +80,7 @@ try {
              'categories' => rows('SELECT * FROM categories ORDER BY COALESCE(parent,id), parent IS NOT NULL, id'),
              'recurring' => rows('SELECT * FROM recurring ORDER BY day'),
              'open' => (int)one("SELECT COUNT(*) n FROM receipts WHERE status<>'saved'")['n'],
+             'push_key' => push_keys()['pub'],
              'settings' => ['engine' => setting('engine', 'tesseract'), 'model' => setting('model')]]);
 
     case 'search':
@@ -204,10 +206,23 @@ try {
         if ($id === (int)$me['id']) fail('Du kannst dich nicht selbst löschen');
         if (!one('SELECT 1 FROM users WHERE id=? AND deleted=0', [$id])) fail('Person fehlt');
         q('DELETE FROM recurring WHERE paid_by=?', [$id]);
+        q('DELETE FROM push WHERE user_id=?', [$id]);
         // Mit Ausgaben nur ausblenden, damit die Summen stimmen; der Name wird wieder frei
         if (one('SELECT 1 FROM expenses WHERE paid_by=?', [$id])) q("UPDATE users SET deleted=1, active=0, admin=0, pass='', name=name||'#'||id WHERE id=?", [$id]);
         else q('DELETE FROM users WHERE id=?', [$id]);
         out(['ok' => true]);
+
+    case 'push_subscribe':
+        $url = str($in['endpoint'] ?? '', 1000);
+        if (!$post || !push_endpoint_ok($url)) fail('Dieser Browser wird nicht unterstützt');
+        q('INSERT INTO push(endpoint,user_id) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id', [$url, $me['id']]);
+        out(['ok' => true]);
+
+    case 'push_unsubscribe':
+        if ($post) q('DELETE FROM push WHERE endpoint=?', [str($in['endpoint'] ?? '', 1000)]);
+        out(['ok' => true]);
+
+    case 'push_test': out(['sent' => $post ? push_send((int)$me['id']) : 0]);
 
     case 'category_save':
         if (!$admin) fail('Nur für Admin', 403);

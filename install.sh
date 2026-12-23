@@ -100,6 +100,7 @@ function migrate(): void {
       name TEXT NOT NULL, qty REAL NOT NULL DEFAULT 1, price INTEGER NOT NULL, category_id INTEGER NOT NULL REFERENCES categories(id));
     CREATE TABLE IF NOT EXISTS recurring(id INTEGER PRIMARY KEY, merchant TEXT NOT NULL, total INTEGER NOT NULL, category_id INTEGER NOT NULL,
       paid_by INTEGER NOT NULL, day INTEGER NOT NULL, next TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS push(endpoint TEXT PRIMARY KEY, user_id INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS rules(k TEXT PRIMARY KEY, category_id INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
     ");
@@ -514,10 +515,80 @@ function ki_pull_run(): void {
         'error' => $ok ? '' : ($error ?: 'Verbindung abgebrochen, bitte erneut starten')]);
 }
 __HB_ENDE__
+cat > "$APP/push.php" <<'__HB_ENDE__'
+<?php
+declare(strict_types=1);
+
+/* Web-Push ohne Inhalt: Der Server weckt nur das Gerät, den Text zeigt sw.js selbst. */
+
+function b64u(string $s): string { return rtrim(strtr(base64_encode($s), '+/', '-_'), '='); }
+
+/** Schlüsselpaar dieser Installation, wird beim ersten Mal erzeugt. */
+function push_keys(): array {
+    if (setting('vapid_pem') === '') {
+        $k = openssl_pkey_new(['curve_name' => 'prime256v1', 'private_key_type' => OPENSSL_KEYTYPE_EC]);
+        if (!$k || !openssl_pkey_export($k, $pem)) throw new RuntimeException('Schlüssel konnte nicht erzeugt werden');
+        $ec = openssl_pkey_get_details($k)['ec'];
+        $pub = "\x04" . str_pad($ec['x'], 32, "\0", STR_PAD_LEFT) . str_pad($ec['y'], 32, "\0", STR_PAD_LEFT);
+        q('INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)', ['vapid_pub', b64u($pub)]);
+        q('INSERT OR IGNORE INTO settings(k,v) VALUES(?,?)', ['vapid_pem', $pem]);
+    }
+    return ['pem' => setting('vapid_pem'), 'pub' => setting('vapid_pub')];
+}
+
+/** Nur die bekannten Push-Dienste von Apple, Google, Mozilla und Microsoft. */
+function push_endpoint_ok(string $url): bool {
+    $u = parse_url($url);
+    return ($u['scheme'] ?? '') === 'https' && !isset($u['user']) && !isset($u['port'])
+        && preg_match('/(^|\.)(push\.apple\.com|fcm\.googleapis\.com|push\.services\.mozilla\.com|notify\.windows\.com)$/', $u['host'] ?? '') === 1;
+}
+
+function push_token(string $audience, string $pem): string {
+    $data = b64u('{"typ":"JWT","alg":"ES256"}') . '.' . b64u(json_encode(['aud' => $audience, 'exp' => time() + 43200,
+        'sub' => 'https://github.com/Ronny-1979/haushaltsbuch'], JSON_UNESCAPED_SLASHES));
+    if (!openssl_sign($data, $der, $pem, OPENSSL_ALGO_SHA256)) throw new RuntimeException('Signieren fehlgeschlagen');
+    // DER (30 len 02 n R 02 n S) in die 64 Bytes R||S umwandeln
+    $o = ord($der[1]) & 0x80 ? 3 : 2; $raw = '';
+    for ($i = 0; $i < 2; $i++) {
+        $n = ord($der[$o + 1]);
+        $raw .= str_pad(ltrim(substr($der, $o + 2, $n), "\0"), 32, "\0", STR_PAD_LEFT);
+        $o += 2 + $n;
+    }
+    return $data . '.' . b64u($raw);
+}
+
+/** Schickt allen Geräten einer Person die Meldung. Liefert, wie viele angenommen wurden. */
+function push_send(int $user): int {
+    $sent = 0;
+    foreach (rows('SELECT endpoint FROM push WHERE user_id=?', [$user]) as ['endpoint' => $url]) {
+        $keys = push_keys();
+        $u = parse_url($url);
+        $audience = $u['scheme'] . '://' . $u['host'] . (isset($u['port']) ? ':' . $u['port'] : '');
+        @file_get_contents($url, false, stream_context_create(['http' => ['method' => 'POST', 'timeout' => 10, 'ignore_errors' => true,
+            'follow_location' => 0, 'content' => '', 'header' => "Authorization: vapid t=" . push_token($audience, $keys['pem']) . ", k={$keys['pub']}\r\n"
+            . "TTL: 86400\r\nUrgency: high\r\nContent-Length: 0"]]));
+        $code = preg_match('#^HTTP/\S+ (\d+)#', $http_response_header[0] ?? '', $m) ? (int)$m[1] : 0;
+        if ($code >= 200 && $code < 300) $sent++;
+        elseif ($code === 404 || $code === 410) q('DELETE FROM push WHERE endpoint=?', [$url]);
+        else error_log("Benachrichtigung abgelehnt (HTTP $code) von {$u['host']}");
+        unset($http_response_header);
+    }
+    return $sent;
+}
+__HB_ENDE__
+cat > "$APP/public/sw.js" <<'__HB_ENDE__'
+self.addEventListener('push',e=>e.waitUntil(self.registration.showNotification('Haushaltsbuch',
+  {body:'Dein Kassenzettel ist ausgewertet. Tippen zum Prüfen.',icon:'icon-192.png',tag:'bon'})));
+self.addEventListener('notificationclick',e=>{e.notification.close();
+  e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(list=>{
+    if(!list.length)return clients.openWindow('/?open=bon');
+    list[0].postMessage('bon');return list[0].focus()}))});
+__HB_ENDE__
 cat > "$APP/worker.php" <<'__HB_ENDE__'
 <?php
 require __DIR__ . '/lib.php';
 require __DIR__ . '/ocr.php';
+require __DIR__ . '/push.php';
 $once = in_array('--once', $argv, true);
 q("UPDATE receipts SET status='queued' WHERE status='processing'");
 $last = '';
@@ -533,6 +604,7 @@ while (true) {
                 error_log('Bon ' . $rec['id'] . ': ' . $e->getMessage());
                 q("UPDATE receipts SET status='error', error=? WHERE id=?", [$e->getMessage(), $rec['id']]);
             }
+            try { push_send((int)$rec['user_id']); } catch (Throwable $e) { error_log($e->getMessage()); }
             continue;
         }
     } catch (Throwable $e) { error_log($e->getMessage()); }
@@ -567,6 +639,7 @@ cat > "$APP/public/index.php" <<'__HB_ENDE__'
 declare(strict_types=1);
 require __DIR__ . '/../lib.php';
 require __DIR__ . '/../ki.php';
+require __DIR__ . '/../push.php';
 header('X-Content-Type-Options: nosniff');
 header('X-Frame-Options: DENY');
 header('Referrer-Policy: same-origin');
@@ -644,6 +717,7 @@ try {
              'categories' => rows('SELECT * FROM categories ORDER BY COALESCE(parent,id), parent IS NOT NULL, id'),
              'recurring' => rows('SELECT * FROM recurring ORDER BY day'),
              'open' => (int)one("SELECT COUNT(*) n FROM receipts WHERE status<>'saved'")['n'],
+             'push_key' => push_keys()['pub'],
              'settings' => ['engine' => setting('engine', 'tesseract'), 'model' => setting('model')]]);
 
     case 'search':
@@ -769,10 +843,23 @@ try {
         if ($id === (int)$me['id']) fail('Du kannst dich nicht selbst löschen');
         if (!one('SELECT 1 FROM users WHERE id=? AND deleted=0', [$id])) fail('Person fehlt');
         q('DELETE FROM recurring WHERE paid_by=?', [$id]);
+        q('DELETE FROM push WHERE user_id=?', [$id]);
         // Mit Ausgaben nur ausblenden, damit die Summen stimmen; der Name wird wieder frei
         if (one('SELECT 1 FROM expenses WHERE paid_by=?', [$id])) q("UPDATE users SET deleted=1, active=0, admin=0, pass='', name=name||'#'||id WHERE id=?", [$id]);
         else q('DELETE FROM users WHERE id=?', [$id]);
         out(['ok' => true]);
+
+    case 'push_subscribe':
+        $url = str($in['endpoint'] ?? '', 1000);
+        if (!$post || !push_endpoint_ok($url)) fail('Dieser Browser wird nicht unterstützt');
+        q('INSERT INTO push(endpoint,user_id) VALUES(?,?) ON CONFLICT(endpoint) DO UPDATE SET user_id=excluded.user_id', [$url, $me['id']]);
+        out(['ok' => true]);
+
+    case 'push_unsubscribe':
+        if ($post) q('DELETE FROM push WHERE endpoint=?', [str($in['endpoint'] ?? '', 1000)]);
+        out(['ok' => true]);
+
+    case 'push_test': out(['sent' => $post ? push_send((int)$me['id']) : 0]);
 
     case 'category_save':
         if (!$admin) fail('Nur für Admin', 403);
@@ -935,7 +1022,7 @@ function more(){const catOpts=D.categories.map(c=>`<option value="${c.id}">${esc
   ${D.me.admin?`<section class="card"><h2>Kategorie anlegen</h2><form data-form="category_save"><label>Name<input name="name" required></label><label>Unterkategorie von<select name="parent"><option value="">– eigene Hauptkategorie –</option>${D.categories.filter(c=>!c.parent).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>Symbol (Emoji)<input name="icon"></label><label>Farbe<input type="color" name="color" value="#0f6b52"></label><button class="btn p">Anlegen</button></form></section>`:''}
   ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.filter(u=>!u.deleted).map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
   <section class="card" id="ki"><h2>Bon-Erkennung</h2><p class="mut">Lädt …</p></section>`:''}
-  <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Design: ${DESIGN[design]}</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
+  <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form>${pushBox()}<div class="actions"><button class="btn" data-theme>Design: ${DESIGN[design]}</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
 
 const gb=b=>(b/1e9).toLocaleString('de-DE',{maximumFractionDigits:1})+' GB';
 let kiTimer=null;
@@ -970,6 +1057,28 @@ async function ki(){clearTimeout(kiTimer);const box=$('#ki');if(!box)return;
 document.addEventListener('submit',guard(async ev=>{if(ev.target.id!=='kiform')return;ev.preventDefault();
   const model=ev.target.model.value.trim();if(!model)return;await api('ki_pull',{model});ev.target.reset();await ki()}));
 
+// Benachrichtigung, wenn ein Bon fertig ist (nur über https; am iPhone nur vom Home-Bildschirm aus)
+const canPush=isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+let pushSub=null;
+const keyBytes=k=>Uint8Array.from(atob(k.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+function pushBox(){
+  if(!canPush)return `<p class="mut">Benachrichtigung bei fertigem Bon: Seite über die https-Adresse öffnen. Am iPhone zuerst „Zum Home-Bildschirm“ hinzufügen und von dort starten.</p>`;
+  return `<p class="mut">Meldung, wenn dein Bon fertig ist, auf diesem Gerät: <b>${pushSub?'an':'aus'}</b></p><div class="bar"><button type="button" class="btn" data-push>${pushSub?'Ausschalten':'Einschalten'}</button>${pushSub?'<button type="button" class="btn" data-pushtest>Test senden</button>':''}</div>`}
+async function initPush(){if(!canPush)return;const reg=await navigator.serviceWorker.register('sw.js');
+  const s=Notification.permission==='granted'?await reg.pushManager.getSubscription():null;
+  if(s){await api('push_subscribe',{endpoint:s.endpoint});pushSub=s;if(view==='more')render()}}
+async function togglePush(){
+  if(pushSub){await api('push_unsubscribe',{endpoint:pushSub.endpoint});await pushSub.unsubscribe();pushSub=null}
+  else{if(await Notification.requestPermission()!=='granted')throw new Error('Benachrichtigungen sind für diese Seite nicht erlaubt. Bitte in den Einstellungen des Geräts erlauben.');
+    const reg=await navigator.serviceWorker.ready;
+    const s=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(D.push_key)});
+    await api('push_subscribe',{endpoint:s.endpoint});pushSub=s}
+  render()}
+// Aus der Meldung direkt zum neuesten eigenen Bon, der geprüft werden will
+async function openReview(){if(dlg.open)return;await show('scan');
+  const r=receipts.filter(x=>x.status==='ready'&&x.user_id==D.me.id).sort((a,b)=>b.id-a.id)[0];
+  if(r)$(`[data-review="${r.id}"]`)?.click()}
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',ev=>{if(ev.data==='bon'&&D)openReview().catch(e=>alert(e.message))});
 const ICON={start:'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',list:'M8 6h12M8 12h12M8 18h12M3.5 6h.01M3.5 12h.01M3.5 18h.01',scan:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',year:'M5 20v-8M12 20V4M19 20v-11'};
 const svg=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const V={start:['Übersicht','Start',start],list:['Ausgaben','Ausgaben',list],scan:['Kassenzettel','Bons',scans],year:['Jahr','Jahr',year],more:['Einstellungen','Mehr',more]};
@@ -1029,6 +1138,8 @@ const upload=guard(async files=>{if(!files.length)return;const fd=new FormData()
 document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
   if('close' in d)dlg.close();
   else if(d.v)await show(d.v);
+  else if('push' in d)await togglePush();
+  else if('pushtest' in d){const r=await api('push_test',{});if(!r.sent)throw new Error('Der Push-Dienst hat die Meldung nicht angenommen. Bitte aus- und wieder einschalten.')}
   else if('add' in d)editor({});
   else if(d.step){const x=new Date(month+'-15');x.setMonth(x.getMonth()+ +d.step);month=x.toISOString().slice(0,7);if(view==='list'){filter.from=month+'-01';filter.to=month+'-'+new Date(+month.slice(0,4),+month.slice(5),0).getDate()}await load()}
   else if(d.month){month=d.month;view='start';await load()}
@@ -1048,7 +1159,7 @@ document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('bu
   else if(d.kidel){if(confirm('Modell '+d.kidel+' löschen?')){await api('ki_delete',{model:d.kidel});await load()}}
   else if('print' in d)print();
   else if('theme' in d){design={'':'light',light:'dark',dark:''}[design];document.documentElement.className=design;try{localStorage.setItem('design',design)}catch{}render()}
-  else if('logout' in d){await api('logout',{});location.reload()}
+  else if('logout' in d){if(pushSub)await api('push_unsubscribe',{endpoint:pushSub.endpoint});await api('logout',{});location.reload()}
 }));
 let wait;
 document.addEventListener('input',ev=>{const f=ev.target.closest('#search');if(!f)return;filter=Object.fromEntries(new FormData(f));clearTimeout(wait);wait=setTimeout(guard(search),250)});
@@ -1058,7 +1169,8 @@ document.addEventListener('submit',guard(async ev=>{const f=ev.target,a=f.datase
   const b=Object.fromEntries(new FormData(f));if('total' in b){b.total=cents(b.total);if(!b.total)throw new Error('Bitte einen Betrag eingeben')}
   await api(a,b);dlg.close();await load();if(a==='password')alert('Passwort geändert')}));
 matchMedia('(max-width:760px)').addEventListener('change',()=>D&&render());
-load().catch(e=>{if(!$('#login'))$('#root').innerHTML=`<p class="login err">${esc(e.message)}</p>`});
+load().then(async()=>{initPush().catch(()=>{});
+  if(new URLSearchParams(location.search).get('open')==='bon'){history.replaceState(null,'','/');await openReview()}}).catch(e=>{if(!$('#login'))$('#root').innerHTML=`<p class="login err">${esc(e.message)}</p>`});
 // iOS ignoriert user-scalable=no, deshalb Zweifinger-Zoom hier abfangen
 document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});
 __HB_ENDE__
@@ -1115,7 +1227,8 @@ input[type=color]{padding:2px}
 .item .btn{justify-content:center;padding:0;margin-top:4px}
 .drop{border:2px dashed var(--soft);text-align:center}.drop.over{border-color:var(--acc)}
 .err{color:var(--bad)}
-.login{max-width:360px;margin:12vh auto;padding:0 16px}
+.login{max-width:360px;width:calc(100% - 32px);margin:12vh auto}
+p.login{padding:0 16px}
 @media(max-width:760px){
  nav{position:fixed;left:0;right:0;bottom:0;width:auto;height:calc(72px + env(safe-area-inset-bottom));flex-direction:row;justify-content:space-around;align-items:center;padding:0 4px env(safe-area-inset-bottom);background:var(--card);color:var(--ink);border-top:1px solid var(--line);z-index:2}
  nav{gap:0;align-items:stretch;justify-content:stretch}
@@ -4858,7 +4971,7 @@ server {
     location = / { try_files /nichts @app; }
     location = /index.php { try_files /nichts @app; }
     location ~ ^/app\.(js|css)\$ { expires 1h; }
-    location ~ ^/(favicon\\.svg|manifest\\.json|apple-touch-icon\\.png|icon-(192|512)\\.png)\$ { expires 1h; }
+    location ~ ^/(sw\\.js|favicon\\.svg|manifest\\.json|apple-touch-icon\\.png|icon-(192|512)\\.png)\$ { expires 1h; }
     location / { return 404; }
     location @app {
         include fastcgi_params;

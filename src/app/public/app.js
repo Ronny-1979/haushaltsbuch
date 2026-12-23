@@ -76,7 +76,7 @@ function more(){const catOpts=D.categories.map(c=>`<option value="${c.id}">${esc
   ${D.me.admin?`<section class="card"><h2>Kategorie anlegen</h2><form data-form="category_save"><label>Name<input name="name" required></label><label>Unterkategorie von<select name="parent"><option value="">– eigene Hauptkategorie –</option>${D.categories.filter(c=>!c.parent).map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select></label><label>Symbol (Emoji)<input name="icon"></label><label>Farbe<input type="color" name="color" value="#0f6b52"></label><button class="btn p">Anlegen</button></form></section>`:''}
   ${D.me.admin?`<section class="card"><h2>Personen</h2>${D.users.filter(u=>!u.deleted).map(u=>`<button class="row" data-user="${u.id}"><span>${esc(u.avatar)} ${esc(u.name)}${u.active?'':' (deaktiviert)'}</span><b class="mut">ändern</b></button>`).join('')}<div class="actions"><button class="btn p" data-user="0">Person hinzufügen</button></div></section>
   <section class="card" id="ki"><h2>Bon-Erkennung</h2><p class="mut">Lädt …</p></section>`:''}
-  <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form><div class="actions"><button class="btn" data-theme>Design: ${DESIGN[design]}</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
+  <section class="card"><h2>Mein Konto</h2><form data-form="password"><label>Neues Passwort<input type="password" name="pass" minlength="8" required autocomplete="new-password"></label><button class="btn">Ändern</button></form>${pushBox()}<div class="actions"><button class="btn" data-theme>Design: ${DESIGN[design]}</button><button class="btn d" data-logout>Abmelden</button></div></section></div>`}
 
 const gb=b=>(b/1e9).toLocaleString('de-DE',{maximumFractionDigits:1})+' GB';
 let kiTimer=null;
@@ -111,6 +111,28 @@ async function ki(){clearTimeout(kiTimer);const box=$('#ki');if(!box)return;
 document.addEventListener('submit',guard(async ev=>{if(ev.target.id!=='kiform')return;ev.preventDefault();
   const model=ev.target.model.value.trim();if(!model)return;await api('ki_pull',{model});ev.target.reset();await ki()}));
 
+// Benachrichtigung, wenn ein Bon fertig ist (nur über https; am iPhone nur vom Home-Bildschirm aus)
+const canPush=isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;
+let pushSub=null;
+const keyBytes=k=>Uint8Array.from(atob(k.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+function pushBox(){
+  if(!canPush)return `<p class="mut">Benachrichtigung bei fertigem Bon: Seite über die https-Adresse öffnen. Am iPhone zuerst „Zum Home-Bildschirm“ hinzufügen und von dort starten.</p>`;
+  return `<p class="mut">Meldung, wenn dein Bon fertig ist, auf diesem Gerät: <b>${pushSub?'an':'aus'}</b></p><div class="bar"><button type="button" class="btn" data-push>${pushSub?'Ausschalten':'Einschalten'}</button>${pushSub?'<button type="button" class="btn" data-pushtest>Test senden</button>':''}</div>`}
+async function initPush(){if(!canPush)return;const reg=await navigator.serviceWorker.register('sw.js');
+  const s=Notification.permission==='granted'?await reg.pushManager.getSubscription():null;
+  if(s){await api('push_subscribe',{endpoint:s.endpoint});pushSub=s;if(view==='more')render()}}
+async function togglePush(){
+  if(pushSub){await api('push_unsubscribe',{endpoint:pushSub.endpoint});await pushSub.unsubscribe();pushSub=null}
+  else{if(await Notification.requestPermission()!=='granted')throw new Error('Benachrichtigungen sind für diese Seite nicht erlaubt. Bitte in den Einstellungen des Geräts erlauben.');
+    const reg=await navigator.serviceWorker.ready;
+    const s=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:keyBytes(D.push_key)});
+    await api('push_subscribe',{endpoint:s.endpoint});pushSub=s}
+  render()}
+// Aus der Meldung direkt zum neuesten eigenen Bon, der geprüft werden will
+async function openReview(){if(dlg.open)return;await show('scan');
+  const r=receipts.filter(x=>x.status==='ready'&&x.user_id==D.me.id).sort((a,b)=>b.id-a.id)[0];
+  if(r)$(`[data-review="${r.id}"]`)?.click()}
+if('serviceWorker' in navigator)navigator.serviceWorker.addEventListener('message',ev=>{if(ev.data==='bon'&&D)openReview().catch(e=>alert(e.message))});
 const ICON={start:'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10',list:'M8 6h12M8 12h12M8 18h12M3.5 6h.01M3.5 12h.01M3.5 18h.01',scan:'M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6',year:'M5 20v-8M12 20V4M19 20v-11'};
 const svg=d=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
 const V={start:['Übersicht','Start',start],list:['Ausgaben','Ausgaben',list],scan:['Kassenzettel','Bons',scans],year:['Jahr','Jahr',year],more:['Einstellungen','Mehr',more]};
@@ -170,6 +192,8 @@ const upload=guard(async files=>{if(!files.length)return;const fd=new FormData()
 document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset;
   if('close' in d)dlg.close();
   else if(d.v)await show(d.v);
+  else if('push' in d)await togglePush();
+  else if('pushtest' in d){const r=await api('push_test',{});if(!r.sent)throw new Error('Der Push-Dienst hat die Meldung nicht angenommen. Bitte aus- und wieder einschalten.')}
   else if('add' in d)editor({});
   else if(d.step){const x=new Date(month+'-15');x.setMonth(x.getMonth()+ +d.step);month=x.toISOString().slice(0,7);if(view==='list'){filter.from=month+'-01';filter.to=month+'-'+new Date(+month.slice(0,4),+month.slice(5),0).getDate()}await load()}
   else if(d.month){month=d.month;view='start';await load()}
@@ -189,7 +213,7 @@ document.addEventListener('click',guard(async ev=>{const b=ev.target.closest('bu
   else if(d.kidel){if(confirm('Modell '+d.kidel+' löschen?')){await api('ki_delete',{model:d.kidel});await load()}}
   else if('print' in d)print();
   else if('theme' in d){design={'':'light',light:'dark',dark:''}[design];document.documentElement.className=design;try{localStorage.setItem('design',design)}catch{}render()}
-  else if('logout' in d){await api('logout',{});location.reload()}
+  else if('logout' in d){if(pushSub)await api('push_unsubscribe',{endpoint:pushSub.endpoint});await api('logout',{});location.reload()}
 }));
 let wait;
 document.addEventListener('input',ev=>{const f=ev.target.closest('#search');if(!f)return;filter=Object.fromEntries(new FormData(f));clearTimeout(wait);wait=setTimeout(guard(search),250)});
@@ -199,6 +223,7 @@ document.addEventListener('submit',guard(async ev=>{const f=ev.target,a=f.datase
   const b=Object.fromEntries(new FormData(f));if('total' in b){b.total=cents(b.total);if(!b.total)throw new Error('Bitte einen Betrag eingeben')}
   await api(a,b);dlg.close();await load();if(a==='password')alert('Passwort geändert')}));
 matchMedia('(max-width:760px)').addEventListener('change',()=>D&&render());
-load().catch(e=>{if(!$('#login'))$('#root').innerHTML=`<p class="login err">${esc(e.message)}</p>`});
+load().then(async()=>{initPush().catch(()=>{});
+  if(new URLSearchParams(location.search).get('open')==='bon'){history.replaceState(null,'','/');await openReview()}}).catch(e=>{if(!$('#login'))$('#root').innerHTML=`<p class="login err">${esc(e.message)}</p>`});
 // iOS ignoriert user-scalable=no, deshalb Zweifinger-Zoom hier abfangen
 document.addEventListener('gesturestart',e=>e.preventDefault(),{passive:false});

@@ -133,7 +133,7 @@ case $VAR in
   3) OCR=ollama;    MODEL=qwen3-vl:4b;  DISK=10; RAM=8192; CORES=4 ;;
 esac
 
-ID=$(pvesh get /cluster/nextid); NAME=haushaltsbuch; BRIDGE=vmbr0; IP=dhcp; GW=""; PORT=8080
+ID=$(pvesh get /cluster/nextid); NAME=haushaltsbuch; BRIDGE=vmbr0; IP=dhcp; GW=""; PORT=80
 
 # Speicher für die Festplatte
 ITEMS=()
@@ -155,7 +155,6 @@ if [ "$MODE" = erweitert ]; then
   if [ ${#ITEMS[@]} -gt 2 ]; then BRIDGE=$(wt --title "Netzwerk" --menu "Bridge auswählen" 15 60 6 "${ITEMS[@]}") || cancel; fi
   input IP "IP-Adresse: dhcp oder fest, z. B. 192.168.1.50/24" "$IP" '^(dhcp|([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2})$'
   if [ "$IP" != dhcp ]; then input GW "Gateway (Router)" "${IP%.*}.1" '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; fi
-  input PORT "Port der Weboberfläche" "$PORT" '^[1-9][0-9]{0,4}$'
 fi
 ! pct status "$ID" >/dev/null 2>&1 && ! qm status "$ID" >/dev/null 2>&1 || die "ID $ID ist schon belegt."
 NET="name=eth0,bridge=$BRIDGE,ip=$IP${GW:+,gw=$GW}"
@@ -171,7 +170,7 @@ done
 wt --title "Jetzt anlegen?" --yesno "Container:  $ID ($NAME)
 Festplatte: $DISK GB auf $ROOTFS
 RAM / CPU:  $RAM MB / $CORES Kerne
-Netzwerk:   $BRIDGE, $IP, Port $PORT
+Netzwerk:   $BRIDGE, $IP
 Erkennung:  ${MODEL:-Tesseract}
 Admin:      $ADMIN" 15 64 || cancel
 
@@ -220,7 +219,7 @@ progress 100 "Fertig"; sleep 1; gauge_stop
 
 HINWEIS=$(grep -a "läuft nicht (prüfen" "$LOG" | clean_log | grep -a "Dienst" || true)
 cat > "$TMP/info" <<INFO
-Adresse:    http://$CTIP:$PORT
+Adresse:    http://$CTIP
 Anmeldung:  $ADMIN (dein gewähltes Passwort)
 
 Container:  $ID ($NAME)

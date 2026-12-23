@@ -195,6 +195,7 @@ try {
         out(['ok' => true]);
 
     case 'category_save':
+        if (!$admin) fail('Nur für Admin', 403);
         $name = str($in['name'] ?? '', 40); if ($name === '') fail('Name fehlt');
         $parent = (int)($in['parent'] ?? 0) ?: null;
         $p = $parent ? (one('SELECT * FROM categories WHERE id=? AND parent IS NULL', [$parent]) ?? fail('Oberkategorie fehlt')) : null;

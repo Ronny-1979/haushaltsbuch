@@ -155,7 +155,7 @@ try {
             if ($mime !== 'application/pdf') {
                 // große Handyfotos verkleinern, spart Platz auf der Platte und in den Backups
                 $p = escapeshellarg(cfg('data') . "/uploads/$file");
-                exec("timeout 60 convert $p -auto-orient -resize '1600x>' -quality 85 $p 2>/dev/null");
+                exec("timeout 60 convert $p -auto-orient -resize '2400x2400>' -quality 92 $p 2>/dev/null");
             }
             q('INSERT INTO receipts(file,mime,hash,user_id) VALUES(?,?,?,?)', [$file, $mime, $hash, $me['id']]);
         }

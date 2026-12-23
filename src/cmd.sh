@@ -8,7 +8,7 @@ backup() {
   sqlite3 "$DATA/haushaltsbuch.sqlite" ".backup '$t/haushaltsbuch.sqlite'"
   tar -czf "$out" -C "$t" haushaltsbuch.sqlite -C "$DATA" uploads
   rm -rf "$t"; chmod 600 "$out"
-  ls -1t "$BACKUPS"/hb-*.tar.gz | tail -n +15 | xargs -r rm -f
+  ls -1t "$BACKUPS"/hb-*.tar.gz | tail -n +8 | xargs -r rm -f
   echo "Backup: $out"
 }
 case "${1:-}" in

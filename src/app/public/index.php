@@ -148,6 +148,11 @@ try {
             if (one('SELECT 1 FROM receipts WHERE hash=?', [$hash])) { $res[] = "$name: dieser Bon wurde schon hochgeladen"; continue; }
             $file = bin2hex(random_bytes(16)) . '.' . $types[$mime];
             if (!move_uploaded_file($t, cfg('data') . "/uploads/$file")) fail('Speichern fehlgeschlagen', 500);
+            if ($mime !== 'application/pdf') {
+                // große Handyfotos verkleinern, spart Platz auf der Platte und in den Backups
+                $p = escapeshellarg(cfg('data') . "/uploads/$file");
+                exec("timeout 60 convert $p -auto-orient -resize '1600x>' -quality 85 $p 2>/dev/null");
+            }
             q('INSERT INTO receipts(file,mime,hash,user_id) VALUES(?,?,?,?)', [$file, $mime, $hash, $me['id']]);
         }
         out(['problems' => $res]);

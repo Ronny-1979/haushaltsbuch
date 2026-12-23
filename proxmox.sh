@@ -36,8 +36,16 @@ say "Container einstellen (Enter = Vorschlag)"
 ID=$(ask "CT-ID" "$(pvesh get /cluster/nextid)"); num "$ID"
 ! pct status "$ID" >/dev/null 2>&1 && ! qm status "$ID" >/dev/null 2>&1 || die "ID $ID ist schon belegt."
 NAME=$(ask "Name" haushaltsbuch)
-AI=$(ask "Genauere Bon-Erkennung mit KI-Modell? Braucht mehr RAM und Platz (j/N)" N)
-if [ "$AI" = j ]; then OCR=ollama; DISK_DEF=24; RAM_DEF=8192; CORE_DEF=4; else OCR=tesseract; DISK_DEF=8; RAM_DEF=2048; CORE_DEF=2; fi
+echo "  1) Minimal: Bon-Erkennung mit Tesseract   (4 GB Platte, 1 GB RAM, 1 Kern)"
+echo "  2) KI klein: zusätzlich qwen3-vl:2b        (8 GB Platte, 6 GB RAM, 4 Kerne)"
+echo "  3) KI groß: zusätzlich qwen3-vl:4b         (10 GB Platte, 8 GB RAM, 4 Kerne)"
+MODEL=""
+case "$(ask "Variante" 1)" in
+  1) OCR=tesseract; DISK_DEF=4;  RAM_DEF=1024; CORE_DEF=1 ;;
+  2) OCR=ollama; MODEL=qwen3-vl:2b; DISK_DEF=8;  RAM_DEF=6144; CORE_DEF=4 ;;
+  3) OCR=ollama; MODEL=qwen3-vl:4b; DISK_DEF=10; RAM_DEF=8192; CORE_DEF=4 ;;
+  *) die "Bitte 1, 2 oder 3." ;;
+esac
 ROOTFS=$(pick rootdir "Speicher für die Festplatte")
 DISK=$(ask "Festplatte in GB" $DISK_DEF); num "$DISK"
 RAM=$(ask "RAM in MB" $RAM_DEF); num "$RAM"
@@ -58,27 +66,28 @@ while :; do
   echo "Zu kurz oder nicht gleich, bitte nochmal."
 done
 
-say "Ubuntu-24.04-Vorlage holen"
+say "Debian-Vorlage holen"
 TSTORE=$(storages vztmpl | head -n1); [ -n "$TSTORE" ] || die "Kein Speicher für Vorlagen gefunden."
 pveam update >/dev/null || echo "Vorlagenliste konnte nicht aktualisiert werden."
-TPL=$(pveam available --section system | awk '$2 ~ /^ubuntu-24\.04-standard/{print $2}' | sort -V | tail -n1)
-[ -n "$TPL" ] || die "Keine Ubuntu-24.04-Vorlage gefunden."
+AVAIL=$(pveam available --section system | awk '{print $2}')
+TPL=""; for v in 13 12; do TPL=$(grep "^debian-$v-standard" <<<"$AVAIL" | sort -V | tail -n1) && break; done
+[ -n "$TPL" ] || die "Keine Debian-Vorlage gefunden."
 pveam list "$TSTORE" | grep -qF -- "$TPL" || pveam download "$TSTORE" "$TPL"
 
 say "Container $ID anlegen (${DISK} GB auf $ROOTFS)"
 pct create "$ID" "$TSTORE:vztmpl/$TPL" --hostname "$NAME" --cores "$CORES" --memory "$RAM" --swap 512 \
-  --rootfs "$ROOTFS:$DISK" --net0 "$NET" --unprivileged 1 --features nesting=1 --onboot 1 --ostype ubuntu --timezone host
+  --rootfs "$ROOTFS:$DISK" --net0 "$NET" --unprivileged 1 --features nesting=1 --onboot 1 --ostype debian --timezone host
 trap 'rm -rf "$TMP"; echo "Abgebrochen. Container $ID entfernen: pct stop $ID; pct destroy $ID"' ERR
 pct start "$ID"
 
 say "Auf das Netzwerk warten"
-ok=""; for _ in $(seq 60); do pct exec "$ID" -- getent hosts archive.ubuntu.com >/dev/null 2>&1 && { ok=1; break; }; sleep 2; done
+ok=""; for _ in $(seq 60); do pct exec "$ID" -- getent hosts deb.debian.org >/dev/null 2>&1 && { ok=1; break; }; sleep 2; done
 [ -n "$ok" ] || die "Container $ID hat kein Netzwerk. Bridge und IP prüfen (entfernen: pct stop $ID; pct destroy $ID)."
 TZNAME=$(cat /etc/timezone 2>/dev/null || echo Europe/Berlin)
 pct exec "$ID" -- sh -c "echo '$TZNAME' > /etc/timezone"
 
 say "Haushaltsbuch installieren"
-( umask 077; printf 'export HB_AUTO=1 HB_PORT=%q HB_OCR=%q HB_ADMIN=%q HB_PASS=%q\n' "$PORT" "$OCR" "$ADMIN" "$PASS" > "$TMP/env" )
+( umask 077; printf 'export HB_AUTO=1 HB_PORT=%q HB_OCR=%q HB_MODEL=%q HB_ADMIN=%q HB_PASS=%q\n' "$PORT" "$OCR" "$MODEL" "$ADMIN" "$PASS" > "$TMP/env" )
 pct push "$ID" "$TMP/install.sh" /root/install.sh
 pct push "$ID" "$TMP/env" /root/.hb-env --perms 600
 pct exec "$ID" -- bash -c '. /root/.hb-env; rm -f /root/.hb-env; exec bash /root/install.sh' \

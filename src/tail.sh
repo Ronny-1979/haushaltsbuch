@@ -110,7 +110,31 @@ systemctl restart "php$PHPV-fpm" nginx haushaltsbuch-worker.service haushaltsbuc
 
 say "Bon-Erkennung"
 SUGGEST=""
-if [ "$RAM" -ge 15 ]; then SUGGEST=qwen3-vl:8b; elif [ "$RAM" -ge 11 ]; then SUGGEST=qwen3-vl:4b; elif [ "$RAM" -ge 7 ]; then SUGGEST=qwen3-vl:2b; fi
+if [ "$RAM" -ge 8 ]; then SUGGEST=qwen3-vl:4b; elif [ "$RAM" -ge 5 ]; then SUGGEST=qwen3-vl:2b; fi
+
+# Ohne Grafikkarte nur den CPU-Teil von Ollama entpacken (spart rund 2,4 GB)
+install_ollama() {
+  if [ "$GPU" != "keine gefunden" ]; then
+    curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh && sh /tmp/ollama-install.sh
+    return
+  fi
+  curl -fsSL "https://ollama.com/download/ollama-linux-$(dpkg --print-architecture).tar.zst" \
+    | zstd -d | tar -x -C /usr --exclude='*cuda*' --exclude='*mlx*' --exclude='*vulkan*' --exclude='*jetpack*' || return 1
+  id ollama >/dev/null 2>&1 || useradd --system --create-home --home-dir /usr/share/ollama --shell /usr/sbin/nologin ollama || return 1
+  cat > /etc/systemd/system/ollama.service <<'UNIT'
+[Unit]
+Description=Ollama
+After=network-online.target
+[Service]
+ExecStart=/usr/bin/ollama serve
+User=ollama
+Group=ollama
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+UNIT
+}
 echo "Tesseract ist installiert und funktioniert immer."
 if [ "$OLD" = 1 ] && [ -z "${HB_OCR:-}" ]; then
   echo "Einstellung zur Erkennung bleibt unverändert."
@@ -119,30 +143,28 @@ else
     echo "Zusätzlich möglich: Vision-Modell über Ollama (genauer, ohne Grafikkarte langsam). Vorschlag: $SUGGEST"
     WANT=${HB_OCR:-$([ "$(ask 'Vision-Modell installieren? (j/N)' N)" = j ] && echo ollama || echo tesseract)}
   else
-    warn "Weniger als 7 GB RAM: es wird nur Tesseract verwendet."
+    warn "Weniger als 5 GB RAM: es wird nur Tesseract verwendet."
     WANT=${HB_OCR:-tesseract}
   fi
   cli set engine tesseract
   if [ "$WANT" = ollama ]; then
     MODEL=${HB_MODEL:-$(ask "Modell" "${SUGGEST:-qwen3-vl:2b}")}
-    if [ "$FREE" -lt 12 ]; then warn "Für das Modell sollten 12 GB frei sein. Übersprungen."
-    elif (
-        set -e
-        if ! command -v ollama >/dev/null; then
-          apt-get install -y -q zstd
-          curl -fsSL https://ollama.com/install.sh -o /tmp/ollama-install.sh
-          sh /tmp/ollama-install.sh
-        fi
-        mkdir -p /etc/systemd/system/ollama.service.d
-        printf '[Service]\nEnvironment="OLLAMA_HOST=127.0.0.1:11434"\n' > /etc/systemd/system/ollama.service.d/nur-lokal.conf
-        systemctl daemon-reload; systemctl enable ollama; systemctl restart ollama
-        for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done
+    NEED=4; [ "$MODEL" = qwen3-vl:2b ] || NEED=5
+    if [ "$FREE" -lt "$NEED" ]; then warn "Für $MODEL müssen $NEED GB frei sein. Übersprungen."
+    elif {
+        { command -v ollama >/dev/null || { apt-get install -y -q zstd && install_ollama; }; } &&
+        mkdir -p /etc/systemd/system/ollama.service.d &&
+        printf '[Service]\nEnvironment="OLLAMA_HOST=127.0.0.1:11434"\n' > /etc/systemd/system/ollama.service.d/nur-lokal.conf &&
+        systemctl daemon-reload && systemctl enable ollama && systemctl restart ollama &&
+        for _ in $(seq 30); do curl -fs http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 2; done &&
         ollama pull "$MODEL"
-      ); then cli set model "$MODEL"; cli set engine ollama
+      }; then cli set model "$MODEL"; cli set engine ollama
     else warn "Ollama oder Modell konnte nicht installiert werden. Es läuft Tesseract; später einfach install.sh mit HB_OCR=ollama erneut starten."
     fi
   fi
 fi
+
+apt-get clean
 
 say "Funktion prüfen"
 curl -fsS "http://127.0.0.1:$PORT/" | grep -q Haushaltsbuch || die "Die Weboberfläche antwortet nicht."

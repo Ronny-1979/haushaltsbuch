@@ -96,6 +96,12 @@ cleanup() {
 }
 trap cleanup EXIT
 ( umask 077; : > "$LOG" )
+# Immer den neuesten Stand holen: GitHub liefert ".../main/..." einige Minuten lang aus dem Zwischenspeicher
+if [ -z "${HB_RAW:-}" ]; then
+  SHA=$(curl -fsSL -m 15 -H 'Accept: application/vnd.github.sha' https://api.github.com/repos/Ronny-1979/haushaltsbuch/commits/main 2>> "$LOG" || true)
+  [[ $SHA =~ ^[0-9a-f]{40}$ ]] && RAW=${RAW%/main}/$SHA
+  echo "Quelle: $RAW" >> "$LOG"
+fi
 curl -fsSL "$RAW/install.sh" -o "$TMP/install.sh" 2>> "$LOG" || die "install.sh konnte nicht geladen werden."
 
 if [ "${1:-}" = update ]; then
